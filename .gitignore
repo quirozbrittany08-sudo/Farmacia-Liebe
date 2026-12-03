@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+farmacia.db
+farmacia.db-journal
+farmacia.db-wal
+farmacia.db-shm
+*.pem
+*.key
+.streamlit/secrets.toml

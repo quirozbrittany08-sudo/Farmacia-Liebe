@@ -1,0 +1,6 @@
+streamlit==1.68.0
+pandas
+reportlab==5.1.3
+streamlit-qrcode-scanner==0.1.2
+psycopg2-binary
+sqlalchemy
