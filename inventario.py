@@ -1,15 +1,7 @@
 import streamlit as st
-import sqlite3
 import pandas as pd
 from datetime import date
-
-
-# ==========================================
-# CONEXIÓN A LA BASE DE DATOS
-# ==========================================
-
-def conectar_db():
-    return sqlite3.connect("farmacia.db")
+from database import conectar_db
 
 
 # ==========================================
@@ -23,7 +15,7 @@ def clasificar_vencimiento(fecha_vencimiento):
         if pd.isna(fecha_vencimiento) or not str(fecha_vencimiento).strip():
             return "SIN FECHA", None
 
-        fecha = date.fromisoformat(str(fecha_vencimiento))
+        fecha = date.fromisoformat(str(fecha_vencimiento)[:10])
         dias = (fecha - date.today()).days
 
         if dias < 0:
@@ -40,6 +32,38 @@ def clasificar_vencimiento(fecha_vencimiento):
 
 
 # ==========================================
+# CONSULTAR PRODUCTOS EN SUPABASE
+# ==========================================
+
+def consultar_productos():
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
+        cursor.execute("""
+            SELECT *
+            FROM productos
+            ORDER BY nombre
+        """)
+
+        productos = cursor.fetchall()
+
+        columnas = [
+            descripcion[0]
+            for descripcion in cursor.description
+        ]
+
+        return pd.DataFrame(productos, columns=columnas)
+
+    finally:
+
+        cursor.close()
+        conexion.close()
+
+
+# ==========================================
 # MÓDULO PRINCIPAL DE INVENTARIO
 # ==========================================
 
@@ -48,14 +72,9 @@ def mostrar_inventario():
     st.title("📦 Control de Inventario")
     st.subheader("Existencias y vencimiento de medicamentos")
 
-    conexion = conectar_db()
-
     try:
 
-        productos = pd.read_sql_query(
-            "SELECT * FROM productos",
-            conexion
-        )
+        productos = consultar_productos()
 
         if not productos.empty:
 
@@ -64,11 +83,9 @@ def mostrar_inventario():
             # ==================================
 
             if "vencimiento" not in productos.columns:
-
                 productos["vencimiento"] = None
 
             if "cantidad" not in productos.columns:
-
                 st.error("No se encontró la columna de existencias.")
                 return
 
@@ -90,6 +107,7 @@ def mostrar_inventario():
             )
 
             # Ordenar por vencimiento
+
             productos_ordenados = productos.copy()
 
             productos_ordenados["_orden"] = (
@@ -136,14 +154,12 @@ def mostrar_inventario():
             col1, col2 = st.columns(2)
 
             with col1:
-
                 st.metric(
                     "Total de medicamentos",
                     total_medicamentos
                 )
 
             with col2:
-
                 st.metric(
                     "Medicamentos vigentes",
                     len(vigentes)
@@ -152,14 +168,12 @@ def mostrar_inventario():
             col3, col4 = st.columns(2)
 
             with col3:
-
                 st.metric(
                     "🔴 Medicamentos vencidos",
                     len(vencidos)
                 )
 
             with col4:
-
                 st.metric(
                     "🟠 Próximos a vencer",
                     len(proximos)
@@ -210,7 +224,7 @@ def mostrar_inventario():
             if not proximos.empty:
 
                 st.warning(
-                    f"🟠 PRIORIDAD DE VENTA: Hay {len(proximos)} "
+                    f"🟠 PRIORIDAD DE REVISIÓN: Hay {len(proximos)} "
                     "medicamento(s) que vencerán dentro de 30 días."
                 )
 
@@ -225,16 +239,12 @@ def mostrar_inventario():
                     if columna in proximos.columns
                 ]
 
-                proximos_ordenados = proximos.copy()
-
-                proximos_ordenados["_dias"] = (
-                    proximos_ordenados["Días para vencer"]
-                )
-
                 proximos_ordenados = (
-                    proximos_ordenados
-                    .sort_values("_dias")
-                    .drop(columns=["_dias"])
+                    proximos
+                    .sort_values(
+                        by="Días para vencer",
+                        ascending=True
+                    )
                 )
 
                 st.dataframe(
@@ -315,7 +325,3 @@ def mostrar_inventario():
         st.error(
             f"Error al consultar inventario: {error}"
         )
-
-    finally:
-
-        conexion.close()

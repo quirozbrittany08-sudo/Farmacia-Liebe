@@ -2,6 +2,8 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime, date
 from io import BytesIO
+from decimal import Decimal, ROUND_HALF_UP
+from html import escape
 
 from database import conectar_db
 from streamlit_qrcode_scanner import qrcode_scanner
@@ -15,70 +17,95 @@ from reportlab.platypus import (
 )
 
 
-# ==========================================
-# ESTADO DE VENCIMIENTO
-# ==========================================
+# =====================================================
+# FUNCIONES GENERALES
+# =====================================================
+
+def convertir_fecha(fecha):
+    if not fecha:
+        return None
+
+    if isinstance(fecha, datetime):
+        return fecha.date()
+
+    if isinstance(fecha, date):
+        return fecha
+
+    try:
+        return date.fromisoformat(str(fecha)[:10])
+    except (ValueError, TypeError):
+        return None
+
 
 def estado_vencimiento(fecha_vencimiento):
-    try:
-        if not fecha_vencimiento:
-            return "⚪ SIN FECHA", "normal", None
 
-        fecha = date.fromisoformat(str(fecha_vencimiento)[:10])
-        dias = (fecha - date.today()).days
+    fecha = convertir_fecha(fecha_vencimiento)
 
-        if dias < 0:
-            return "🔴 VENCIDO", "danger", dias
-        elif dias <= 30:
-            return "🟠 PRÓXIMO A VENCER", "warning", dias
-        else:
-            return "🟢 VIGENTE", "success", dias
+    if fecha is None:
+        return "normal", "Sin fecha de vencimiento"
 
-    except (ValueError, TypeError):
-        return "⚪ FECHA NO VÁLIDA", "normal", None
+    dias = (fecha - date.today()).days
+
+    if dias < 0:
+        return "danger", "Medicamento vencido"
+
+    if dias <= 30:
+        return "warning", f"Vence en {dias} días"
+
+    return "success", f"Vigente hasta {fecha}"
 
 
 def mostrar_alerta_vencimiento(fecha_vencimiento):
-    estado, tipo, dias = estado_vencimiento(fecha_vencimiento)
+
+    tipo, mensaje = estado_vencimiento(fecha_vencimiento)
 
     if tipo == "danger":
-        st.error(f"{estado} — Este medicamento no se puede vender.")
+        st.error(mensaje)
     elif tipo == "warning":
-        st.warning(
-            f"{estado} — Quedan {dias} días para su vencimiento. "
-            "Priorizar su venta."
-        )
+        st.warning(mensaje)
     elif tipo == "success":
-        st.success(f"{estado} — Quedan {dias} días para vencer.")
+        st.success(mensaje)
     else:
-        st.info(estado)
+        st.info(mensaje)
 
 
-# ==========================================
-# CONSULTA SQL A DATAFRAME
-# ==========================================
+def consultar_dataframe(consulta, parametros=None):
 
-def consultar_dataframe(conexion, consulta, parametros=None):
+    conexion = conectar_db()
     cursor = conexion.cursor()
-    cursor.execute(consulta, parametros or ())
-    filas = cursor.fetchall()
-    columnas = [columna[0] for columna in cursor.description]
-    cursor.close()
-    return pd.DataFrame(filas, columns=columnas)
+
+    try:
+        cursor.execute(consulta, parametros or ())
+        filas = cursor.fetchall()
+        columnas = [desc[0] for desc in cursor.description]
+
+        return pd.DataFrame(filas, columns=columnas)
+
+    finally:
+        cursor.close()
+        conexion.close()
 
 
-# ==========================================
-# GENERAR DOCUMENTO PDF
-# ==========================================
+def dinero(valor):
+    return Decimal(str(valor)).quantize(
+        Decimal("0.01"),
+        rounding=ROUND_HALF_UP
+    )
+
+
+# =====================================================
+# GENERAR FACTURA PDF
+# =====================================================
 
 def generar_pdf(factura):
-    archivo = BytesIO()
+
+    buffer = BytesIO()
 
     documento = SimpleDocTemplate(
-        archivo,
+        buffer,
         pagesize=letter,
-        rightMargin=40,
-        leftMargin=40,
+        rightMargin=35,
+        leftMargin=35,
         topMargin=35,
         bottomMargin=35
     )
@@ -86,192 +113,390 @@ def generar_pdf(factura):
     estilos = getSampleStyleSheet()
 
     titulo = ParagraphStyle(
-        "TituloLiebe",
+        "TituloFarmacia",
         parent=estilos["Title"],
-        fontName="Helvetica-Bold",
-        fontSize=20,
         alignment=TA_CENTER,
-        textColor=colors.HexColor("#243B64"),
-        spaceAfter=5
+        textColor=colors.HexColor("#176B55"),
+        fontSize=19
     )
 
-    subtitulo = ParagraphStyle(
-        "SubtituloLiebe",
-        parent=estilos["Normal"],
-        fontSize=10,
-        alignment=TA_CENTER,
-        spaceAfter=12
+    elementos = []
+
+    elementos.append(
+        Paragraph("FARMACIA LIEBE", titulo)
     )
 
-    normal = ParagraphStyle(
-        "NormalLiebe",
-        parent=estilos["Normal"],
-        fontSize=9,
-        leading=13
+    elementos.append(
+        Paragraph("Factura de venta", estilos["Heading2"])
     )
 
-    elementos = [
-        Paragraph("FARMACIA LIEBE", titulo),
-        Paragraph("FACTURA DE VENTA", subtitulo),
-        Paragraph(f"<b>Número de factura:</b> {factura['numero']}", normal),
-        Paragraph(f"<b>Fecha:</b> {factura['fecha']}", normal),
+    elementos.append(Spacer(1, 10))
+
+    elementos.append(
         Paragraph(
-            f"<b>Cliente:</b> {factura['cliente'] or 'Cliente general'}",
-            normal
-        ),
-        Paragraph(f"<b>Forma de pago:</b> {factura['metodo_pago']}", normal),
-        Spacer(1, 15)
-    ]
+            f"<b>Factura:</b> {escape(str(factura['numero']))}",
+            estilos["Normal"]
+        )
+    )
+
+    elementos.append(
+        Paragraph(
+            f"<b>Fecha:</b> {escape(str(factura['fecha']))}",
+            estilos["Normal"]
+        )
+    )
+
+    elementos.append(
+        Paragraph(
+            f"<b>Cliente:</b> {escape(str(factura['cliente']))}",
+            estilos["Normal"]
+        )
+    )
+
+    elementos.append(
+        Paragraph(
+            f"<b>Método de pago:</b> "
+            f"{escape(str(factura['metodo_pago']))}",
+            estilos["Normal"]
+        )
+    )
+
+    elementos.append(Spacer(1, 15))
 
     datos = [[
-        "Código", "Medicamento", "Cant.", "Precio", "Subtotal"
+        "Código",
+        "Medicamento",
+        "Precio",
+        "Cantidad",
+        "Total"
     ]]
 
-    for item in factura["productos"]:
-        subtotal_item = item["precio"] * item["cantidad"]
+    for producto in factura["productos"]:
+
         datos.append([
-            item["codigo"],
-            item["nombre"],
-            str(item["cantidad"]),
-            f"C$ {item['precio']:.2f}",
-            f"C$ {subtotal_item:.2f}"
+            str(producto["codigo"]),
+            str(producto["nombre"]),
+            f"C$ {producto['precio']:,.2f}",
+            str(producto["cantidad"]),
+            f"C$ {producto['total']:,.2f}"
         ])
 
     tabla = Table(
         datos,
-        colWidths=[65, 190, 40, 80, 90],
-        repeatRows=1
+        colWidths=[65, 190, 75, 65, 85]
     )
 
     tabla.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243B64")),
+        ("BACKGROUND", (0, 0), (-1, 0),
+         colors.HexColor("#176B55")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+        ("ALIGN", (2, 1), (-1, -1), "CENTER"),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("PADDING", (0, 0), (-1, -1), 7),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1),
-         [colors.white, colors.HexColor("#F2F4F8")]),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7)
+         [colors.white, colors.HexColor("#F0F5F3")])
     ]))
 
     elementos.append(tabla)
-    elementos.append(Spacer(1, 18))
+    elementos.append(Spacer(1, 15))
 
     resumen = [
-        ["Subtotal:", f"C$ {factura['subtotal']:.2f}"],
-        ["Descuento:", f"C$ {factura['descuento']:.2f}"],
-        ["TOTAL:", f"C$ {factura['total']:.2f}"]
+        ["Subtotal:", f"C$ {factura['subtotal']:,.2f}"],
+        ["Descuento:", f"C$ {factura['descuento']:,.2f}"],
+        ["TOTAL:", f"C$ {factura['total']:,.2f}"],
+        ["Recibido:", f"C$ {factura['recibido']:,.2f}"],
+        ["Cambio:", f"C$ {factura['cambio']:,.2f}"]
     ]
-
-    if factura["metodo_pago"] == "Efectivo":
-        resumen.extend([
-            ["Recibido:", f"C$ {factura['recibido']:.2f}"],
-            ["Cambio:", f"C$ {factura['cambio']:.2f}"]
-        ])
 
     tabla_resumen = Table(
         resumen,
-        colWidths=[390, 100],
+        colWidths=[350, 130],
         hAlign="RIGHT"
     )
 
     tabla_resumen.setStyle(TableStyle([
-        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
-        ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
-        ("FONTSIZE", (0, 0), (-1, -1), 10),
+        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
         ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
-        ("TEXTCOLOR", (0, 2), (-1, 2), colors.HexColor("#243B64")),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6)
+        ("TEXTCOLOR", (0, 2), (-1, 2),
+         colors.HexColor("#176B55")),
+        ("PADDING", (0, 0), (-1, -1), 6),
+        ("LINEABOVE", (0, 2), (-1, 2), 1, colors.grey)
     ]))
 
-    elementos.extend([
-        tabla_resumen,
-        Spacer(1, 30),
+    elementos.append(tabla_resumen)
+    elementos.append(Spacer(1, 25))
+
+    elementos.append(
         Paragraph(
             "¡Gracias por su compra!",
             ParagraphStyle(
                 "Gracias",
-                parent=normal,
+                parent=estilos["Normal"],
                 alignment=TA_CENTER,
-                fontSize=11,
-                textColor=colors.HexColor("#243B64")
+                fontSize=12
             )
         )
-    ])
+    )
 
     documento.build(elementos)
-    archivo.seek(0)
-    return archivo.getvalue()
+
+    buffer.seek(0)
+
+    return buffer.getvalue()
 
 
-# ==========================================
+# =====================================================
 # MOSTRAR FACTURA
-# ==========================================
+# =====================================================
 
 def mostrar_factura(factura):
+
     st.divider()
-    st.subheader("Factura generada")
+    st.subheader("Factura registrada correctamente")
 
-    st.markdown("### FARMACIA LIEBE\n**FACTURA DE VENTA**")
+    st.success("La venta se guardó en la base de datos.")
 
-    st.write("**Número:**", factura["numero"])
-    st.write("**Fecha:**", factura["fecha"])
-    st.write("**Cliente:**", factura["cliente"] or "Cliente general")
-    st.write("**Forma de pago:**", factura["metodo_pago"])
-
-    detalle = []
-
-    for item in factura["productos"]:
-        detalle.append({
-            "Código": item["codigo"],
-            "Medicamento": item["nombre"],
-            "Cantidad": item["cantidad"],
-            "Precio": f"C$ {item['precio']:.2f}",
-            "Subtotal": f"C$ {item['precio'] * item['cantidad']:.2f}"
-        })
+    st.write(f"**Número de factura:** {factura['numero']}")
+    st.write(f"**Fecha:** {factura['fecha']}")
+    st.write(f"**Cliente:** {factura['cliente']}")
+    st.write(f"**Método de pago:** {factura['metodo_pago']}")
 
     st.dataframe(
-        pd.DataFrame(detalle),
+        pd.DataFrame(factura["productos"]),
         use_container_width=True,
         hide_index=True
     )
 
-    st.write(f"**Subtotal:** C$ {factura['subtotal']:.2f}")
-    st.write(f"**Descuento:** C$ {factura['descuento']:.2f}")
-    st.subheader(f"TOTAL: C$ {factura['total']:.2f}")
+    st.metric(
+        "TOTAL DE LA FACTURA",
+        f"C$ {factura['total']:,.2f}"
+    )
 
-    if factura["metodo_pago"] == "Efectivo":
-        st.write(f"**Dinero recibido:** C$ {factura['recibido']:.2f}")
-        st.write(f"**Cambio:** C$ {factura['cambio']:.2f}")
-
-    pdf = generar_pdf(factura)
+    archivo_pdf = generar_pdf(factura)
 
     st.download_button(
-        "📄 DESCARGAR FACTURA PDF",
-        data=pdf,
-        file_name=f"{factura['numero']}.pdf",
+        label="📄 DESCARGAR FACTURA PDF",
+        data=archivo_pdf,
+        file_name=f"Factura_{factura['numero']}.pdf",
         mime="application/pdf",
         use_container_width=True
     )
 
-    st.caption(
-        "Para imprimir, descarga el PDF y ábrelo desde tu dispositivo."
-    )
+
+# =====================================================
+# CARGAR PRODUCTOS DISPONIBLES
+# =====================================================
+
+def cargar_productos():
+
+    consulta = """
+        SELECT codigo, nombre, precio, cantidad,
+               codigo_barras, vencimiento
+        FROM productos
+        WHERE cantidad > 0
+        ORDER BY nombre ASC
+    """
+
+    return consultar_dataframe(consulta)
 
 
-# ==========================================
-# MÓDULO PRINCIPAL
-# ==========================================
+# =====================================================
+# REGISTRAR VENTA EN LA BASE DE DATOS
+# =====================================================
+
+def registrar_venta(
+    carrito,
+    cliente,
+    metodo_pago,
+    descuento,
+    recibido
+):
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
+        fecha = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        factura_id = datetime.now().strftime(
+            "F-%Y%m%d-%H%M%S-%f"
+        )
+
+        productos_factura = []
+        subtotal = Decimal("0.00")
+
+        # Verificar nuevamente el inventario
+        # y bloquear las filas durante la operación.
+
+        productos_bloqueados = []
+
+        for item in carrito:
+
+            cursor.execute("""
+                SELECT codigo, nombre, precio,
+                       cantidad, vencimiento
+                FROM productos
+                WHERE codigo = %s
+                FOR UPDATE
+            """, (item["codigo"],))
+
+            actual = cursor.fetchone()
+
+            if not actual:
+                raise ValueError(
+                    f"El producto {item['nombre']} ya no existe."
+                )
+
+            codigo, nombre, precio, stock, vencimiento = actual
+
+            tipo, mensaje = estado_vencimiento(vencimiento)
+
+            if tipo == "danger":
+                raise ValueError(
+                    f"{nombre} está vencido. No se puede vender."
+                )
+
+            if stock < item["cantidad"]:
+                raise ValueError(
+                    f"Stock insuficiente de {nombre}. "
+                    f"Disponible: {stock}."
+                )
+
+            precio = dinero(precio)
+
+            cantidad = int(item["cantidad"])
+
+            total_linea = dinero(precio * cantidad)
+
+            subtotal += total_linea
+
+            productos_bloqueados.append({
+                "codigo": codigo,
+                "nombre": nombre,
+                "precio": precio,
+                "cantidad": cantidad,
+                "total_original": total_linea
+            })
+
+        descuento = dinero(descuento)
+
+        if descuento < 0 or descuento > subtotal:
+            raise ValueError("El descuento no es válido.")
+
+        total_final = dinero(subtotal - descuento)
+
+        if recibido < total_final:
+            raise ValueError(
+                "El dinero recibido no cubre el total de la venta."
+            )
+
+        # Distribuir el descuento proporcionalmente
+        # entre los productos de la factura.
+
+        descuento_restante = descuento
+
+        for indice, item in enumerate(productos_bloqueados):
+
+            if indice == len(productos_bloqueados) - 1:
+                descuento_linea = descuento_restante
+            elif subtotal > 0:
+                descuento_linea = dinero(
+                    descuento * item["total_original"] / subtotal
+                )
+                descuento_restante -= descuento_linea
+            else:
+                descuento_linea = Decimal("0.00")
+
+            total_linea = dinero(
+                item["total_original"] - descuento_linea
+            )
+
+            # Guardar cada medicamento como una fila
+            # en la tabla ventas.
+
+            cursor.execute("""
+                INSERT INTO ventas (
+                    fecha,
+                    codigo,
+                    nombre,
+                    cantidad,
+                    precio_unitario,
+                    total,
+                    factura_id
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (
+                fecha,
+                item["codigo"],
+                item["nombre"],
+                item["cantidad"],
+                item["precio"],
+                total_linea,
+                factura_id
+            ))
+
+            # Descontar unidades del inventario.
+
+            cursor.execute("""
+                UPDATE productos
+                SET cantidad = cantidad - %s
+                WHERE codigo = %s
+            """, (
+                item["cantidad"],
+                item["codigo"]
+            ))
+
+            productos_factura.append({
+                "codigo": item["codigo"],
+                "nombre": item["nombre"],
+                "precio": float(item["precio"]),
+                "cantidad": item["cantidad"],
+                "total": float(total_linea)
+            })
+
+        conexion.commit()
+
+        cambio = dinero(recibido - total_final)
+
+        factura = {
+            "numero": factura_id,
+            "fecha": fecha,
+            "cliente": cliente,
+            "metodo_pago": metodo_pago,
+            "productos": productos_factura,
+            "subtotal": float(subtotal),
+            "descuento": float(descuento),
+            "total": float(total_final),
+            "recibido": float(recibido),
+            "cambio": float(cambio)
+        }
+
+        return factura
+
+    except Exception:
+
+        conexion.rollback()
+        raise
+
+    finally:
+
+        cursor.close()
+        conexion.close()
+
+
+# =====================================================
+# MÓDULO PRINCIPAL DE VENTAS
+# =====================================================
 
 def mostrar_ventas():
 
-    st.title("🧾 Punto de Venta y Facturación")
-    st.subheader("Farmacia Liebe")
+    st.title("🛒 Punto de venta")
+    st.write("Farmacia Liebe - Registro de ventas")
+
+    # Inicializar variables de sesión.
 
     if "carrito" not in st.session_state:
         st.session_state.carrito = []
@@ -282,366 +507,374 @@ def mostrar_ventas():
     if "codigo_escaneado" not in st.session_state:
         st.session_state.codigo_escaneado = ""
 
-    # ======================================
-    # ESCANEAR MEDICAMENTO
-    # ======================================
+    # -------------------------------------------------
+    # MOSTRAR ÚLTIMA FACTURA
+    # -------------------------------------------------
 
-    st.divider()
-    st.header("1. Buscar medicamento")
+    if st.session_state.ultima_factura:
 
-    codigo_leido = qrcode_scanner(key="scanner_medicamentos")
+        mostrar_factura(st.session_state.ultima_factura)
 
-    if codigo_leido:
-        codigo_detectado = str(codigo_leido).strip()
-
-        if codigo_detectado != st.session_state.codigo_escaneado:
-            st.session_state.codigo_escaneado = codigo_detectado
+        if st.button(
+            "Nueva venta",
+            use_container_width=True
+        ):
+            st.session_state.ultima_factura = None
             st.rerun()
 
-    codigo_escaneado = st.session_state.codigo_escaneado
+        return
 
-    if codigo_escaneado:
-        st.success(f"Código detectado: {codigo_escaneado}")
-
-        if st.button("Limpiar código escaneado"):
-            st.session_state.codigo_escaneado = ""
-            st.rerun()
-
-    # ======================================
-    # CONSULTAR INVENTARIO
-    # ======================================
-
-    conexion = conectar_db()
+    # -------------------------------------------------
+    # CONSULTAR PRODUCTOS
+    # -------------------------------------------------
 
     try:
-        cursor = conexion.cursor()
-        cursor.execute("""
-            SELECT
-                codigo,
-                nombre,
-                precio,
-                cantidad,
-                codigo_barras,
-                vencimiento
-            FROM productos
-            WHERE cantidad > 0
-            ORDER BY
-                CASE
-                    WHEN vencimiento IS NULL OR vencimiento = '' THEN 1
-                    ELSE 0
-                END,
-                vencimiento ASC,
-                nombre ASC
-        """)
-        productos = cursor.fetchall()
-        cursor.close()
+        productos = cargar_productos()
 
-    except Exception:
-        conexion.close()
-        raise
+    except Exception as error:
+        st.error(f"No se pudieron cargar los productos: {error}")
+        return
 
-    # ======================================
-    # SELECCIONAR MEDICAMENTO
-    # ======================================
+    if productos.empty:
 
-    if productos:
-        st.subheader("Seleccionar medicamento")
-
-        opciones = {}
-
-        for p in productos:
-            estado, tipo, dias = estado_vencimiento(p[5])
-
-            if tipo == "danger":
-                etiqueta = f"🔴 {p[0]} - {p[1]} (VENCIDO)"
-            elif tipo == "warning":
-                etiqueta = f"🟠 {p[0]} - {p[1]} (PRÓXIMO A VENCER)"
-            elif tipo == "success":
-                etiqueta = f"🟢 {p[0]} - {p[1]} (VIGENTE)"
-            else:
-                etiqueta = f"⚪ {p[0]} - {p[1]} (REVISAR FECHA)"
-
-            opciones[etiqueta] = p
-
-        lista_opciones = list(opciones.keys())
-        indice = 0
-
-        if codigo_escaneado:
-            for i, producto in enumerate(productos):
-                if str(producto[4] or "").strip() == codigo_escaneado:
-                    indice = i
-                    break
-
-        medicamento = st.selectbox(
-            "Medicamento disponible (ordenado por vencimiento)",
-            lista_opciones,
-            index=indice,
-            key="seleccion_medicamento_venta"
+        st.warning(
+            "No hay medicamentos disponibles para vender."
         )
+        return
 
-        producto = opciones[medicamento]
-
-        codigo = producto[0]
-        nombre = producto[1]
-        precio = float(producto[2])
-        existencia = int(producto[3])
-        fecha_vencimiento = producto[5]
-
-        estado, tipo, dias = estado_vencimiento(fecha_vencimiento)
-
-        st.write(f"**Medicamento:** {nombre}")
-        st.write(f"**Código:** {codigo}")
-        st.write(f"**Precio unitario:** C$ {precio:.2f}")
-        st.write(f"**Existencias:** {existencia}")
-        st.write(
-            f"**Fecha de vencimiento:** "
-            f"{fecha_vencimiento or 'No registrada'}"
-        )
-
-        mostrar_alerta_vencimiento(fecha_vencimiento)
-
-        if codigo_escaneado:
-            if str(producto[4] or "").strip() == codigo_escaneado:
-                st.success("Medicamento identificado correctamente.")
-            else:
-                st.warning(
-                    "El código escaneado no coincide con el producto "
-                    "seleccionado. Verifica el medicamento."
-                )
-
-        cantidad_en_carrito = sum(
-            item["cantidad"]
-            for item in st.session_state.carrito
-            if item["codigo"] == codigo
-        )
-
-        disponible = existencia - cantidad_en_carrito
-
-        if tipo == "danger":
-            st.error(
-                "No puedes agregar este medicamento porque está vencido."
-            )
-
-        elif tipo == "normal":
-            st.error(
-                "No puedes vender este medicamento hasta revisar "
-                "y corregir su fecha de vencimiento."
-            )
-
-        elif disponible > 0:
-            cantidad = st.number_input(
-                "Cantidad a vender",
-                min_value=1,
-                max_value=disponible,
-                value=1,
-                step=1,
-                key=f"cantidad_venta_{codigo}"
-            )
-
-            st.write(f"**Subtotal:** C$ {precio * cantidad:.2f}")
-
-            if st.button("➕ AGREGAR A LA FACTURA", use_container_width=True):
-                conexion_revision = conectar_db()
-
-                try:
-                    cursor_revision = conexion_revision.cursor()
-                    cursor_revision.execute("""
-                        SELECT vencimiento, cantidad
-                        FROM productos
-                        WHERE codigo = %s
-                    """, (codigo,))
-                    revision = cursor_revision.fetchone()
-                    cursor_revision.close()
-
-                finally:
-                    conexion_revision.close()
-
-                if not revision:
-                    st.error("El medicamento ya no existe en el inventario.")
-                else:
-                    estado_actual, tipo_actual, dias_actual = (
-                        estado_vencimiento(revision[0])
-                    )
-
-                    if tipo_actual not in ("warning", "success"):
-                        st.error(
-                            "No se puede agregar: revisa la fecha "
-                            "de vencimiento del medicamento."
-                        )
-                    elif revision[1] - cantidad_en_carrito < cantidad:
-                        st.error("No hay suficientes existencias.")
-                    else:
-                        encontrado = False
-
-                        for item in st.session_state.carrito:
-                            if item["codigo"] == codigo:
-                                item["cantidad"] += cantidad
-                                encontrado = True
-                                break
-
-                        if not encontrado:
-                            st.session_state.carrito.append({
-                                "codigo": codigo,
-                                "nombre": nombre,
-                                "precio": precio,
-                                "cantidad": cantidad
-                            })
-
-                        st.session_state.codigo_escaneado = ""
-                        st.success("Medicamento agregado.")
-                        st.rerun()
-
-        else:
-            st.warning(
-                "No quedan existencias disponibles para agregar."
-            )
-
-    else:
-        st.warning("No hay medicamentos disponibles para vender.")
-
-    # ======================================
-    # CARRITO DE COMPRA
-    # ======================================
+    # -------------------------------------------------
+    # ESCANEAR CÓDIGO DE BARRAS
+    # -------------------------------------------------
 
     st.divider()
-    st.header("2. Detalle de la factura")
+    st.subheader("1. Buscar medicamento")
 
-    if st.session_state.carrito:
-        total_general = 0
-        detalle = []
+    st.write("Escanea el código de barras o busca el medicamento.")
 
-        for item in st.session_state.carrito:
-            subtotal_item = item["precio"] * item["cantidad"]
-            total_general += subtotal_item
+    codigo_leido = qrcode_scanner(
+        key="scanner_ventas"
+    )
 
-            detalle.append({
-                "Código": item["codigo"],
-                "Medicamento": item["nombre"],
-                "Cantidad": item["cantidad"],
-                "Precio": f"C$ {item['precio']:.2f}",
-                "Subtotal": f"C$ {subtotal_item:.2f}"
-            })
+    if codigo_leido:
 
-        st.dataframe(
-            pd.DataFrame(detalle),
-            use_container_width=True,
-            hide_index=True
-        )
+        codigo_leido = str(codigo_leido).strip()
 
-        st.write(f"**Subtotal de productos: C$ {total_general:.2f}**")
-        st.write("**Administrar productos del carrito**")
+        if codigo_leido != st.session_state.codigo_escaneado:
 
-        for i, item in enumerate(st.session_state.carrito):
-            col_nombre, col_quitar = st.columns([5, 1])
+            st.session_state.codigo_escaneado = codigo_leido
 
-            with col_nombre:
-                st.write(
-                    f"{item['nombre']} - {item['cantidad']} unidades"
+            coincidencia = productos[
+                (productos["codigo_barras"].fillna("").astype(str)
+                 == codigo_leido)
+                |
+                (productos["codigo"].astype(str) == codigo_leido)
+            ]
+
+            if not coincidencia.empty:
+
+                codigo_encontrado = str(
+                    coincidencia.iloc[0]["codigo"]
                 )
 
-            with col_quitar:
-                if st.button("🗑️", key=f"quitar_carrito_{i}"):
-                    st.session_state.carrito.pop(i)
+                st.session_state.producto_seleccionado = (
+                    codigo_encontrado
+                )
+
+                st.success("Medicamento encontrado.")
+
+            else:
+                st.warning(
+                    "No se encontró un medicamento con ese código."
+                )
+
+    codigos = productos["codigo"].astype(str).tolist()
+
+    def mostrar_nombre(codigo):
+
+        fila = productos[
+            productos["codigo"].astype(str) == str(codigo)
+        ]
+
+        if fila.empty:
+            return str(codigo)
+
+        return (
+            f"{fila.iloc[0]['nombre']} "
+            f"— Código: {codigo}"
+        )
+
+    codigo_predeterminado = st.session_state.get(
+        "producto_seleccionado"
+    )
+
+    if codigo_predeterminado not in codigos:
+        codigo_predeterminado = codigos[0]
+
+    indice = codigos.index(codigo_predeterminado)
+
+    codigo_seleccionado = st.selectbox(
+        "Selecciona el medicamento",
+        codigos,
+        index=indice,
+        format_func=mostrar_nombre
+    )
+
+    producto_seleccionado = productos[
+        productos["codigo"].astype(str)
+        == str(codigo_seleccionado)
+    ].iloc[0]
+
+    nombre = producto_seleccionado["nombre"]
+    precio = float(producto_seleccionado["precio"])
+    stock = int(producto_seleccionado["cantidad"])
+    vencimiento = producto_seleccionado["vencimiento"]
+
+    st.write(f"**Medicamento:** {nombre}")
+    st.write(f"**Precio:** C$ {precio:,.2f}")
+    st.write(f"**Existencias:** {stock}")
+
+    mostrar_alerta_vencimiento(vencimiento)
+
+    # -------------------------------------------------
+    # AGREGAR AL CARRITO
+    # -------------------------------------------------
+
+    cantidad_agregar = st.number_input(
+        "Cantidad a vender",
+        min_value=1,
+        max_value=max(stock, 1),
+        value=1,
+        step=1,
+        key="cantidad_agregar"
+    )
+
+    if st.button(
+        "➕ AGREGAR AL CARRITO",
+        use_container_width=True
+    ):
+
+        tipo, mensaje = estado_vencimiento(vencimiento)
+
+        if tipo == "danger":
+
+            st.error(
+                "No puedes vender un medicamento vencido."
+            )
+
+        else:
+
+            cantidad_existente = sum(
+                item["cantidad"]
+                for item in st.session_state.carrito
+                if item["codigo"] == codigo_seleccionado
+            )
+
+            if cantidad_existente + cantidad_agregar > stock:
+
+                st.error(
+                    "No hay suficientes unidades disponibles."
+                )
+
+            else:
+
+                encontrado = False
+
+                for item in st.session_state.carrito:
+
+                    if item["codigo"] == codigo_seleccionado:
+
+                        item["cantidad"] += int(cantidad_agregar)
+                        encontrado = True
+                        break
+
+                if not encontrado:
+
+                    st.session_state.carrito.append({
+                        "codigo": str(codigo_seleccionado),
+                        "nombre": str(nombre),
+                        "precio": precio,
+                        "cantidad": int(cantidad_agregar)
+                    })
+
+                st.success("Medicamento agregado al carrito.")
+                st.rerun()
+
+    # -------------------------------------------------
+    # CARRITO DE COMPRAS
+    # -------------------------------------------------
+
+    st.divider()
+    st.subheader("2. Carrito de compras")
+
+    if not st.session_state.carrito:
+
+        st.info("Todavía no has agregado medicamentos.")
+
+        return
+
+    subtotal = Decimal("0.00")
+
+    for indice, item in enumerate(
+        st.session_state.carrito
+    ):
+
+        total_item = dinero(
+            item["precio"] * item["cantidad"]
+        )
+
+        subtotal += total_item
+
+        with st.container(border=True):
+
+            col_info, col_eliminar = st.columns([5, 1])
+
+            with col_info:
+
+                st.markdown(f"**{item['nombre']}**")
+
+                st.write(
+                    f"Código: {item['codigo']}  \n"
+                    f"Precio unitario: C$ {item['precio']:,.2f}  \n"
+                    f"Cantidad: {item['cantidad']}  \n"
+                    f"Total: C$ {total_item:,.2f}"
+                )
+
+            with col_eliminar:
+
+                if st.button(
+                    "🗑️",
+                    key=f"quitar_{indice}",
+                    help="Eliminar del carrito"
+                ):
+
+                    st.session_state.carrito.pop(indice)
                     st.rerun()
 
-        # ==================================
-        # DATOS DE FACTURACIÓN
-        # ==================================
+    st.metric(
+        "Subtotal",
+        f"C$ {float(subtotal):,.2f}"
+    )
 
-        st.divider()
-        st.header("3. Datos de facturación")
+    if st.button(
+        "Vaciar carrito",
+        use_container_width=True
+    ):
 
-        with st.form("formulario_facturacion"):
-            cliente = st.text_input(
-                "Nombre del cliente (opcional)",
-                placeholder="Escribe el nombre si lo solicita"
-            )
+        st.session_state.carrito = []
+        st.rerun()
 
-            metodo_pago = st.selectbox(
-                "Forma de pago",
-                ["Efectivo", "Transferencia"]
-            )
+    # -------------------------------------------------
+    # DATOS DE LA VENTA
+    # -------------------------------------------------
 
-            descuento = st.number_input(
-                "Descuento (C$)",
+    st.divider()
+    st.subheader("3. Datos de pago")
+
+    with st.form("formulario_confirmar_venta"):
+
+        cliente = st.text_input(
+            "Nombre del cliente",
+            value="Cliente general"
+        )
+
+        metodo_pago = st.selectbox(
+            "Método de pago",
+            ["Efectivo", "Transferencia"]
+        )
+
+        descuento = st.number_input(
+            "Descuento (C$)",
+            min_value=0.0,
+            max_value=float(subtotal),
+            value=0.0,
+            step=1.0
+        )
+
+        total_final = max(
+            Decimal("0.00"),
+            subtotal - dinero(descuento)
+        )
+
+        st.write(
+            f"**Total a pagar: C$ {float(total_final):,.2f}**"
+        )
+
+        if metodo_pago == "Efectivo":
+
+            recibido = st.number_input(
+                "Dinero recibido (C$)",
                 min_value=0.0,
-                max_value=float(total_general),
-                value=0.0,
+                value=float(total_final),
                 step=1.0
             )
 
-            total_a_pagar = total_general - descuento
-
-            st.write(f"### TOTAL A PAGAR: C$ {total_a_pagar:.2f}")
-
-            if metodo_pago == "Efectivo":
-                recibido = st.number_input(
-                    "Dinero recibido (C$)",
-                    min_value=0.0,
-                    value=0.0,
-                    step=1.0
-                )
-
-                cambio = recibido - total_a_pagar
-
-                if recibido >= total_a_pagar:
-                    st.success(f"Cambio: C$ {cambio:.2f}")
-                else:
-                    st.warning("El dinero recibido no cubre el total.")
-
-            else:
-                recibido = total_a_pagar
-                cambio = 0.0
-                st.info("El pago se registrará como transferencia.")
-
-            confirmar_venta = st.form_submit_button(
-                "✅ CONFIRMAR VENTA Y GENERAR FACTURA",
-                use_container_width=True
+            cambio = max(
+                0.0,
+                recibido - float(total_final)
             )
 
-        # ==================================
-        # REGISTRAR FACTURA Y VENTA
-        # ==================================
+            st.write(f"**Cambio: C$ {cambio:,.2f}**")
 
-        if confirmar_venta:
-            if descuento > total_general:
-                st.error("El descuento no puede superar el subtotal.")
+        else:
 
-            elif metodo_pago == "Efectivo" and recibido < total_a_pagar:
-                st.error("El dinero recibido es insuficiente.")
+            recibido = float(total_final)
 
-            else:
-                conexion_venta = conectar_db()
+            st.info(
+                "Verifica que la transferencia haya sido recibida "
+                "antes de confirmar la venta."
+            )
 
-                try:
-                    cursor_venta = conexion_venta.cursor()
+        confirmar = st.form_submit_button(
+            "✅ CONFIRMAR Y REGISTRAR VENTA",
+            use_container_width=True
+        )
 
-                    fecha = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    factura_id = datetime.now().strftime(
-                        "F-%Y%m%d-%H%M%S-%f"
-                    )
+    # -------------------------------------------------
+    # GUARDAR VENTA
+    # -------------------------------------------------
 
-                    # Revisar vencimiento y existencia de cada producto
-                    for item in st.session_state.carrito:
-                        cursor_venta.execute("""
-                            SELECT vencimiento, cantidad
-                            FROM productos
-                            WHERE codigo = %s
-                            FOR UPDATE
-                        """, (item["codigo"],))
+    if confirmar:
 
-                        datos_actuales = cursor_venta.fetchone()
+        if not st.session_state.carrito:
 
-                        if not datos_actuales:
-                            raise ValueError(
-                                "No se encontró el medicamento " + item["nombre"]
-                            )
+            st.error("El carrito está vacío.")
 
-                        estado_actual, tipo_actual, dias_actual = (
-                            estado_vencimiento(datos_actuales[0])
-                        )
+        elif not cliente.strip():
 
-                        if tipo_actual == "danger":
-                            raise ValueError(
-                                "No se puede vender " + item["nombre"]
-                                + "
+            st.error("Debes ingresar el nombre del cliente.")
+
+        elif recibido < float(total_final):
+
+            st.error(
+                "El dinero recibido es menor que el total."
+            )
+
+        else:
+
+            try:
+
+                factura = registrar_venta(
+                    carrito=st.session_state.carrito.copy(),
+                    cliente=cliente.strip(),
+                    metodo_pago=metodo_pago,
+                    descuento=descuento,
+                    recibido=recibido
+                )
+
+                st.session_state.ultima_factura = factura
+                st.session_state.carrito = []
+                st.session_state.codigo_escaneado = ""
+
+                st.rerun()
+
+            except ValueError as error:
+
+                st.error(str(error))
+
+            except Exception as error:
+
+                st.error(
+                    "No se pudo registrar la venta. "
+                    "La operación fue cancelada y el inventario "
+                    f"no se modificó. Detalle: {error}"
+                )

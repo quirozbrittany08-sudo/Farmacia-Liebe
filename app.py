@@ -1,8 +1,8 @@
 import streamlit as st
-import sqlite3
 import pandas as pd
 from datetime import date, timedelta
 
+from database import conectar_db
 from productos import mostrar_productos
 from inventario import mostrar_inventario
 from ventas import mostrar_ventas
@@ -23,33 +23,24 @@ st.set_page_config(
 
 
 # ==========================================
-# DISEÑO VISUAL FARMACIA LIEBE
+# DISEÑO VISUAL
 # ==========================================
 
 st.markdown("""
 <style>
-
-/* FONDO GENERAL */
 .stApp {
     background-color: #F2F7FC;
 }
 
-/* BARRA LATERAL */
 [data-testid="stSidebar"] {
-    background: linear-gradient(
-        180deg,
-        #173B67 0%,
-        #24598B 100%
-    );
+    background: linear-gradient(180deg, #173B67 0%, #24598B 100%);
 }
 
-/* TEXTOS LATERALES */
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h2 {
     color: #FFFFFF !important;
 }
 
-/* MENÚ DE NAVEGACIÓN */
 [data-testid="stSidebar"] [data-testid="stRadio"] label {
     background-color: rgba(255,255,255,0.09);
     padding: 11px;
@@ -59,17 +50,14 @@ st.markdown("""
     color: #FFFFFF !important;
 }
 
-/* TEXTO DE LAS OPCIONES */
 [data-testid="stSidebar"] [data-testid="stRadio"] p {
     color: #FFFFFF !important;
 }
 
-/* OPCIÓN SELECCIONADA */
 [data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
     background-color: #398BCB;
 }
 
-/* BOTONES */
 .stButton > button,
 .stDownloadButton > button {
     background-color: #2878B8;
@@ -80,27 +68,22 @@ st.markdown("""
     font-weight: 600;
 }
 
-/* EFECTO DE BOTONES */
 .stButton > button:hover,
 .stDownloadButton > button:hover {
     background-color: #173B67;
     color: white !important;
-    border: none;
 }
 
-/* BOTÓN LATERAL */
 [data-testid="stSidebar"] .stButton > button {
     background-color: #398BCB;
     color: white !important;
     width: 100%;
 }
 
-/* TÍTULOS */
 h1, h2, h3 {
     color: #173B67 !important;
 }
 
-/* TARJETAS DE MÉTRICAS */
 [data-testid="stMetric"] {
     background-color: #FFFFFF;
     border: 1px solid #D6E7F6;
@@ -109,7 +92,6 @@ h1, h2, h3 {
     box-shadow: 0 2px 8px rgba(23,59,103,0.07);
 }
 
-/* FORMULARIOS */
 [data-testid="stForm"] {
     background-color: #FFFFFF;
     padding: 20px;
@@ -117,59 +99,66 @@ h1, h2, h3 {
     border-radius: 14px;
 }
 
-/* TABLAS */
 [data-testid="stDataFrame"] {
     border: 1px solid #D6E7F6;
     border-radius: 10px;
 }
 
-/* SEPARADORES */
 hr {
     border-color: #C9DFF1;
 }
 
-/* CAMPOS DE ENTRADA */
 .stTextInput input,
 .stNumberInput input,
 .stDateInput input {
     border-radius: 8px;
 }
 
-/* MENSAJES */
 [data-testid="stAlert"] {
     border-radius: 10px;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
 
 # ==========================================
-# CONSULTAS PARA EL PANEL PRINCIPAL
+# CONSULTAS A SUPABASE
 # ==========================================
+
+def consultar_dataframe(conexion, consulta, parametros=None):
+
+    cursor = conexion.cursor()
+
+    try:
+        cursor.execute(consulta, parametros or ())
+        filas = cursor.fetchall()
+        columnas = [columna[0] for columna in cursor.description]
+
+        return pd.DataFrame(filas, columns=columnas)
+
+    finally:
+        cursor.close()
+
 
 def obtener_datos_inicio():
 
-    conexion = sqlite3.connect("farmacia.db")
+    conexion = conectar_db()
 
     try:
 
-        tablas = pd.read_sql_query("""
-            SELECT name FROM sqlite_master
-            WHERE type = 'table'
-        """, conexion)["name"].tolist()
+        hoy = date.today()
+        fecha_hoy = hoy.isoformat()
+        inicio_mes = hoy.replace(day=1).isoformat()
+        inicio_semana = (hoy - timedelta(days=6)).isoformat()
 
         # PRODUCTOS
-        productos = pd.DataFrame()
 
-        if "productos" in tablas:
-            productos = pd.read_sql_query(
-                "SELECT * FROM productos",
-                conexion
-            )
+        productos = consultar_dataframe(
+            conexion,
+            "SELECT * FROM productos"
+        )
 
         total_productos = len(productos)
-
         existencias_bajas = 0
         vencidos = 0
         proximos_vencer = 0
@@ -178,7 +167,10 @@ def obtener_datos_inicio():
 
             if "cantidad" in productos.columns:
                 existencias_bajas = int(
-                    (productos["cantidad"] <= 5).sum()
+                    (pd.to_numeric(
+                        productos["cantidad"],
+                        errors="coerce"
+                    ).fillna(0) <= 5).sum()
                 )
 
             if "vencimiento" in productos.columns:
@@ -188,125 +180,135 @@ def obtener_datos_inicio():
                     errors="coerce"
                 ).dt.date
 
-                hoy = date.today()
-
                 vencidos = sum(
                     1 for fecha in fechas
-                    if pd.notna(fecha) and fecha < hoy
+                    if fecha is not None
+                    and not pd.isna(fecha)
+                    and fecha < hoy
                 )
 
                 proximos_vencer = sum(
                     1 for fecha in fechas
-                    if pd.notna(fecha)
+                    if fecha is not None
+                    and not pd.isna(fecha)
                     and hoy <= fecha <= hoy + timedelta(days=30)
                 )
 
-        # VENTAS
-        ventas_hoy = 0.0
-        ventas_mes = 0.0
-        facturas_hoy = 0
-        ventas_recientes = pd.DataFrame()
-        ventas_grafico = pd.DataFrame()
-
-        hoy = date.today()
-        fecha_hoy = hoy.isoformat()
-        inicio_mes = hoy.replace(day=1).isoformat()
-
-        if "ventas" in tablas:
-
-            ventas_hoy = pd.read_sql_query("""
-                SELECT COALESCE(SUM(total), 0) AS total
-                FROM ventas
-                WHERE date(fecha) = date(?)
-            """, conexion, params=(fecha_hoy,)).iloc[0]["total"]
-
-            ventas_mes = pd.read_sql_query("""
-                SELECT COALESCE(SUM(total), 0) AS total
-                FROM ventas
-                WHERE date(fecha) >= date(?)
-                  AND date(fecha) <= date(?)
-            """, conexion, params=(inicio_mes, fecha_hoy)).iloc[0]["total"]
-
-            ventas_recientes = pd.read_sql_query("""
-                SELECT
-                    fecha AS 'Fecha',
-                    nombre AS 'Medicamento',
-                    cantidad AS 'Cantidad',
-                    total AS 'Total',
-                    factura_id AS 'Factura'
-                FROM ventas
-                ORDER BY id DESC
-                LIMIT 8
-            """, conexion)
-
-            # VENTAS DE LOS ÚLTIMOS 7 DÍAS
-            datos_grafico = pd.read_sql_query("""
-                SELECT
-                    date(fecha) AS fecha,
-                    SUM(total) AS total
-                FROM ventas
-                WHERE date(fecha) >= date(?)
-                  AND date(fecha) <= date(?)
-                GROUP BY date(fecha)
-                ORDER BY date(fecha)
-            """, conexion, params=(
-                (hoy - timedelta(days=6)).isoformat(),
-                fecha_hoy
-            ))
-
-            fechas_ultimos_dias = pd.date_range(
-                end=hoy,
-                periods=7
-            )
-
-            ventas_grafico = pd.DataFrame({
-                "Fecha": fechas_ultimos_dias.strftime("%d/%m"),
-                "Ventas": 0.0
-            })
-
-            for _, fila in datos_grafico.iterrows():
-
-                fecha_fila = pd.to_datetime(
-                    fila["fecha"]
-                ).strftime("%d/%m")
-
-                ventas_grafico.loc[
-                    ventas_grafico["Fecha"] == fecha_fila,
-                    "Ventas"
-                ] = float(fila["total"])
-
         # FACTURAS
-        facturas_recientes = pd.DataFrame()
-        pagos_hoy = pd.DataFrame()
 
-        if "facturas" in tablas:
+        facturas_hoy = consultar_dataframe(
+            conexion,
+            """
+            SELECT COUNT(*) AS total
+            FROM facturas
+            WHERE fecha::date = %s::date
+            """,
+            (fecha_hoy,)
+        ).iloc[0]["total"]
 
-            facturas_hoy = pd.read_sql_query("""
-                SELECT COUNT(*) AS total
-                FROM facturas
-                WHERE date(fecha) = date(?)
-            """, conexion, params=(fecha_hoy,)).iloc[0]["total"]
+        ventas_hoy = consultar_dataframe(
+            conexion,
+            """
+            SELECT COALESCE(SUM(total), 0) AS total
+            FROM facturas
+            WHERE fecha::date = %s::date
+            """,
+            (fecha_hoy,)
+        ).iloc[0]["total"]
 
-            facturas_recientes = pd.read_sql_query("""
-                SELECT
-                    factura_id AS 'Factura',
-                    fecha AS 'Fecha',
-                    COALESCE(cliente, 'Cliente general') AS 'Cliente',
-                    metodo_pago AS 'Forma de pago',
-                    total AS 'Total'
-                FROM facturas
-                ORDER BY fecha DESC
-                LIMIT 8
-            """, conexion)
+        ventas_mes = consultar_dataframe(
+            conexion,
+            """
+            SELECT COALESCE(SUM(total), 0) AS total
+            FROM facturas
+            WHERE fecha::date >= %s::date
+              AND fecha::date <= %s::date
+            """,
+            (inicio_mes, fecha_hoy)
+        ).iloc[0]["total"]
 
-            pagos_hoy = pd.read_sql_query("""
-                SELECT
-                    metodo_pago,
-                    SUM(total) AS total
-                FROM facturas
-                WHERE date(fecha) = date(?)
-                GROUP BY metodo_pago
-            """, conexion, params=(fecha_hoy,))
+        facturas_recientes = consultar_dataframe(
+            conexion,
+            """
+            SELECT
+                factura_id AS "Factura",
+                fecha AS "Fecha",
+                COALESCE(cliente, 'Cliente general') AS "Cliente",
+                metodo_pago AS "Forma de pago",
+                total AS "Total"
+            FROM facturas
+            ORDER BY fecha DESC
+            LIMIT 8
+            """
+        )
+
+        pagos_hoy = consultar_dataframe(
+            conexion,
+            """
+            SELECT
+                metodo_pago,
+                SUM(total) AS total
+            FROM facturas
+            WHERE fecha::date = %s::date
+            GROUP BY metodo_pago
+            """,
+            (fecha_hoy,)
+        )
+
+        # VENTAS POR DÍA
+
+        datos_grafico = consultar_dataframe(
+            conexion,
+            """
+            SELECT
+                fecha::date AS fecha,
+                SUM(total) AS total
+            FROM facturas
+            WHERE fecha::date >= %s::date
+              AND fecha::date <= %s::date
+            GROUP BY fecha::date
+            ORDER BY fecha::date
+            """,
+            (inicio_semana, fecha_hoy)
+        )
+
+        fechas_ultimos_dias = pd.date_range(
+            end=hoy,
+            periods=7
+        )
+
+        ventas_grafico = pd.DataFrame({
+            "Fecha": fechas_ultimos_dias.strftime("%d/%m"),
+            "Ventas": 0.0
+        })
+
+        for _, fila in datos_grafico.iterrows():
+
+            fecha_fila = pd.to_datetime(
+                fila["fecha"]
+            ).strftime("%d/%m")
+
+            ventas_grafico.loc[
+                ventas_grafico["Fecha"] == fecha_fila,
+                "Ventas"
+            ] = float(fila["total"] or 0)
+
+        # ÚLTIMOS MOVIMIENTOS DE VENTAS
+
+        ventas_recientes = consultar_dataframe(
+            conexion,
+            """
+            SELECT
+                fecha AS "Fecha",
+                nombre AS "Medicamento",
+                cantidad AS "Cantidad",
+                total AS "Total",
+                factura_id AS "Factura"
+            FROM ventas
+            ORDER BY id DESC
+            LIMIT 8
+            """
+        )
 
         return {
             "productos": total_productos,
@@ -315,7 +317,7 @@ def obtener_datos_inicio():
             "proximos": proximos_vencer,
             "ventas_hoy": float(ventas_hoy or 0),
             "ventas_mes": float(ventas_mes or 0),
-            "facturas_hoy": int(facturas_hoy),
+            "facturas_hoy": int(facturas_hoy or 0),
             "ventas_recientes": ventas_recientes,
             "facturas_recientes": facturas_recientes,
             "grafico": ventas_grafico,
@@ -340,7 +342,7 @@ rol = st.session_state.get("rol", "")
 
 
 # ==========================================
-# MENÚ LATERAL MODERNO
+# MENÚ LATERAL
 # ==========================================
 
 with st.sidebar:
@@ -356,15 +358,8 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     st.markdown("---")
-
-    st.markdown(
-        f"👤 Usuario: **{nombre}**"
-    )
-
-    st.markdown(
-        f"🔐 Rol: **{rol}**"
-    )
-
+    st.markdown(f"👤 Usuario: **{nombre}**")
+    st.markdown(f"🔐 Rol: **{rol}**")
     st.markdown("---")
 
     if rol == "Administrador":
@@ -383,6 +378,14 @@ with st.sidebar:
 
         opciones = {
             "🛒  Punto de Venta": "Punto de Venta"
+        }
+
+    elif rol == "Encargado de inventario":
+
+        opciones = {
+            "🏠  Inicio": "Inicio",
+            "📦  Inventario": "Inventario",
+            "💊  Productos": "Productos"
         }
 
     else:
@@ -406,7 +409,7 @@ with st.sidebar:
 
 
 # ==========================================
-# ENCABEZADO PRINCIPAL
+# ENCABEZADO
 # ==========================================
 
 st.title("💊 FARMACIA LIEBE")
@@ -414,7 +417,7 @@ st.subheader("Sistema de Punto de Venta e Inventario")
 
 
 # ==========================================
-# INICIO - PANEL DE CONTROL
+# INICIO
 # ==========================================
 
 if opcion == "Inicio":
@@ -426,13 +429,22 @@ if opcion == "Inicio":
         "Aquí puedes consultar los movimientos de Farmacia Liebe."
     )
 
-    datos = obtener_datos_inicio()
+    try:
+
+        datos = obtener_datos_inicio()
+
+    except Exception as error:
+
+        st.error(
+            "No se pudieron cargar los datos del panel principal."
+        )
+
+        st.caption(f"Detalle técnico: {error}")
+        st.stop()
 
     st.caption(
         f"Resumen actualizado: {date.today().strftime('%d/%m/%Y')}"
     )
-
-    # PRIMERA FILA DE INDICADORES
 
     st.subheader("Resumen general")
 
@@ -453,8 +465,6 @@ if opcion == "Inicio":
         datos["facturas_hoy"]
     )
 
-    # SEGUNDA FILA DE INDICADORES
-
     col4, col5, col6 = st.columns(3)
 
     col4.metric(
@@ -474,8 +484,6 @@ if opcion == "Inicio":
 
     st.divider()
 
-    # MOVIMIENTOS DE VENTAS
-
     st.subheader("📈 Movimientos de ventas")
 
     if not datos["grafico"].empty:
@@ -492,8 +500,6 @@ if opcion == "Inicio":
 
         st.info("Todavía no hay movimientos de ventas.")
 
-    # FORMAS DE PAGO
-
     st.subheader("💳 Formas de pago de hoy")
 
     if not datos["pagos"].empty:
@@ -507,8 +513,8 @@ if opcion == "Inicio":
         ):
 
             columnas_pago[i].metric(
-                pago["metodo_pago"],
-                f"C$ {pago['total']:,.2f}"
+                str(pago["metodo_pago"]),
+                f"C$ {float(pago['total'] or 0):,.2f}"
             )
 
     else:
@@ -517,8 +523,6 @@ if opcion == "Inicio":
 
     st.divider()
 
-    # ALERTAS DEL INVENTARIO
-
     st.subheader("🔔 Alertas del inventario")
 
     col_a, col_b = st.columns(2)
@@ -526,26 +530,20 @@ if opcion == "Inicio":
     with col_a:
 
         if datos["vencidos"] > 0:
-
             st.error(
                 f"🔴 Hay {datos['vencidos']} "
                 "medicamento(s) vencido(s)."
             )
-
         else:
-
             st.success("No hay medicamentos vencidos.")
 
         if datos["proximos"] > 0:
-
             st.warning(
                 f"🟠 Hay {datos['proximos']} "
                 "medicamento(s) próximos a vencer "
                 "en los siguientes 30 días."
             )
-
         else:
-
             st.success(
                 "No hay medicamentos próximos a vencer."
             )
@@ -553,21 +551,16 @@ if opcion == "Inicio":
     with col_b:
 
         if datos["bajas"] > 0:
-
             st.warning(
                 f"📦 Hay {datos['bajas']} producto(s) "
                 "con 5 unidades o menos."
             )
-
         else:
-
             st.success(
                 "No hay productos con existencias bajas."
             )
 
     st.divider()
-
-    # ÚLTIMAS FACTURAS
 
     st.subheader("🧾 Últimas facturas")
 
@@ -582,8 +575,6 @@ if opcion == "Inicio":
     else:
 
         st.info("Todavía no hay facturas registradas.")
-
-    # ÚLTIMOS MOVIMIENTOS DE VENTAS
 
     st.subheader("🛒 Últimos movimientos de ventas")
 
@@ -609,7 +600,6 @@ if opcion == "Inicio":
 # ==========================================
 
 elif opcion == "Punto de Venta":
-
     mostrar_ventas()
 
 
@@ -618,7 +608,6 @@ elif opcion == "Punto de Venta":
 # ==========================================
 
 elif opcion == "Inventario":
-
     mostrar_inventario()
 
 
@@ -627,7 +616,6 @@ elif opcion == "Inventario":
 # ==========================================
 
 elif opcion == "Productos":
-
     mostrar_productos()
 
 
@@ -636,7 +624,6 @@ elif opcion == "Productos":
 # ==========================================
 
 elif opcion == "Proveedores":
-
     mostrar_proveedores()
 
 
@@ -645,7 +632,6 @@ elif opcion == "Proveedores":
 # ==========================================
 
 elif opcion == "Reportes":
-
     mostrar_reportes()
 
 
@@ -654,5 +640,4 @@ elif opcion == "Reportes":
 # ==========================================
 
 elif opcion == "Usuarios":
-
     mostrar_usuarios()

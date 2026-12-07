@@ -1,56 +1,8 @@
 import streamlit as st
-import sqlite3
+import psycopg2
 from datetime import date
+from database import conectar_db
 from streamlit_qrcode_scanner import qrcode_scanner
-
-
-# ==========================================
-# CONEXIÓN A LA BASE DE DATOS
-# ==========================================
-
-def conectar_db():
-    return sqlite3.connect("farmacia.db")
-
-
-# ==========================================
-# CREAR Y ACTUALIZAR TABLA
-# ==========================================
-
-def crear_tabla_productos():
-
-    conexion = conectar_db()
-    cursor = conexion.cursor()
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS productos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            codigo TEXT UNIQUE NOT NULL,
-            nombre TEXT NOT NULL,
-            categoria TEXT NOT NULL,
-            precio REAL NOT NULL,
-            cantidad INTEGER NOT NULL,
-            vencimiento TEXT NOT NULL
-        )
-    """)
-
-    cursor.execute("PRAGMA table_info(productos)")
-    columnas = [c[1] for c in cursor.fetchall()]
-
-    if "codigo_barras" not in columnas:
-        cursor.execute("""
-            ALTER TABLE productos
-            ADD COLUMN codigo_barras TEXT
-        """)
-
-    cursor.execute("""
-        CREATE UNIQUE INDEX IF NOT EXISTS indice_codigo_barras
-        ON productos(codigo_barras)
-        WHERE codigo_barras IS NOT NULL
-        AND codigo_barras != ''
-    """)
-
-    conexion.commit()
-    conexion.close()
 
 
 # ==========================================
@@ -62,33 +14,38 @@ def cargar_datos_edicion(producto_id):
     conexion = conectar_db()
     cursor = conexion.cursor()
 
-    cursor.execute("""
-        SELECT codigo, codigo_barras, nombre, categoria,
-               precio, cantidad, vencimiento
-        FROM productos
-        WHERE id = ?
-    """, (producto_id,))
+    try:
 
-    producto = cursor.fetchone()
-    conexion.close()
+        cursor.execute("""
+            SELECT codigo, codigo_barras, nombre, categoria,
+                   precio, cantidad, vencimiento
+            FROM productos
+            WHERE id = %s
+        """, (producto_id,))
 
-    if producto:
+        producto = cursor.fetchone()
 
-        st.session_state["edit_codigo"] = producto[0]
-        st.session_state["edit_barra"] = producto[1] or ""
-        st.session_state["edit_nombre"] = producto[2]
-        st.session_state["edit_categoria"] = producto[3]
-        st.session_state["edit_precio"] = float(producto[4])
-        st.session_state["edit_cantidad"] = int(producto[5])
+        if producto:
 
-        try:
-            st.session_state["edit_vencimiento"] = date.fromisoformat(
-                producto[6]
-            )
-        except (ValueError, TypeError):
-            st.session_state["edit_vencimiento"] = date.today()
+            st.session_state["edit_codigo"] = producto[0]
+            st.session_state["edit_barra"] = producto[1] or ""
+            st.session_state["edit_nombre"] = producto[2]
+            st.session_state["edit_categoria"] = producto[3]
+            st.session_state["edit_precio"] = float(producto[4])
+            st.session_state["edit_cantidad"] = int(producto[5])
 
-        st.session_state["producto_cargado"] = producto_id
+            try:
+                st.session_state["edit_vencimiento"] = date.fromisoformat(
+                    str(producto[6])[:10]
+                )
+            except (ValueError, TypeError):
+                st.session_state["edit_vencimiento"] = date.today()
+
+            st.session_state["producto_cargado"] = producto_id
+
+    finally:
+        cursor.close()
+        conexion.close()
 
 
 # ==========================================
@@ -105,7 +62,7 @@ def eliminar_producto(producto_id):
         cursor.execute("""
             SELECT codigo, nombre
             FROM productos
-            WHERE id = ?
+            WHERE id = %s
         """, (producto_id,))
 
         producto = cursor.fetchone()
@@ -117,45 +74,28 @@ def eliminar_producto(producto_id):
         codigo = producto[0]
         nombre = producto[1]
 
-        # Comprobar si existe historial de ventas
+        # Comprobar si tiene historial de ventas
+
         cursor.execute("""
-            SELECT name
-            FROM sqlite_master
-            WHERE type = 'table'
-            AND name = 'ventas'
-        """)
+            SELECT COUNT(*)
+            FROM ventas
+            WHERE codigo = %s
+        """, (codigo,))
 
-        existe_ventas = cursor.fetchone()
+        cantidad_ventas = cursor.fetchone()[0]
 
-        if existe_ventas:
+        if cantidad_ventas > 0:
 
-            cursor.execute("PRAGMA table_info(ventas)")
-            columnas_ventas = [
-                columna[1] for columna in cursor.fetchall()
-            ]
-
-            if "codigo" in columnas_ventas:
-
-                cursor.execute("""
-                    SELECT COUNT(*)
-                    FROM ventas
-                    WHERE codigo = ?
-                """, (codigo,))
-
-                cantidad_ventas = cursor.fetchone()[0]
-
-                if cantidad_ventas > 0:
-
-                    st.error(
-                        f"No se puede eliminar {nombre} porque "
-                        "tiene ventas registradas. "
-                        "Se debe conservar su historial."
-                    )
-                    return
+            st.error(
+                f"No se puede eliminar {nombre} porque "
+                "tiene ventas registradas. "
+                "Se debe conservar su historial."
+            )
+            return
 
         cursor.execute("""
             DELETE FROM productos
-            WHERE id = ?
+            WHERE id = %s
         """, (producto_id,))
 
         conexion.commit()
@@ -173,10 +113,13 @@ def eliminar_producto(producto_id):
 
         st.rerun()
 
-    except sqlite3.Error as error:
+    except psycopg2.Error as error:
+
+        conexion.rollback()
         st.error(f"No se pudo eliminar el medicamento: {error}")
 
     finally:
+        cursor.close()
         conexion.close()
 
 
@@ -185,8 +128,6 @@ def eliminar_producto(producto_id):
 # ==========================================
 
 def mostrar_productos():
-
-    crear_tabla_productos()
 
     st.title("💊 Gestión de medicamentos")
     st.write("Farmacia Liebe - Administración de inventario")
@@ -306,7 +247,7 @@ def mostrar_productos():
                         codigo, nombre, categoria, precio,
                         cantidad, vencimiento, codigo_barras
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """, (
                     nuevo_codigo.strip(),
                     nuevo_nombre.strip(),
@@ -325,17 +266,21 @@ def mostrar_productos():
 
                 st.rerun()
 
-            except sqlite3.IntegrityError:
+            except psycopg2.IntegrityError:
+
+                conexion.rollback()
 
                 st.error(
                     "El código interno o código de barras ya existe."
                 )
 
-            except sqlite3.Error as error:
+            except psycopg2.Error as error:
 
+                conexion.rollback()
                 st.error(f"Error al registrar: {error}")
 
             finally:
+                cursor.close()
                 conexion.close()
 
     # ======================================
@@ -348,15 +293,20 @@ def mostrar_productos():
     conexion = conectar_db()
     cursor = conexion.cursor()
 
-    cursor.execute("""
-        SELECT id, codigo, codigo_barras, nombre, categoria,
-               precio, cantidad, vencimiento
-        FROM productos
-        ORDER BY nombre ASC
-    """)
+    try:
 
-    productos = cursor.fetchall()
-    conexion.close()
+        cursor.execute("""
+            SELECT id, codigo, codigo_barras, nombre, categoria,
+                   precio, cantidad, vencimiento
+            FROM productos
+            ORDER BY nombre ASC
+        """)
+
+        productos = cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conexion.close()
 
     if productos:
 
@@ -577,14 +527,14 @@ def mostrar_productos():
 
                     cursor.execute("""
                         UPDATE productos
-                        SET codigo = ?,
-                            codigo_barras = ?,
-                            nombre = ?,
-                            categoria = ?,
-                            precio = ?,
-                            cantidad = ?,
-                            vencimiento = ?
-                        WHERE id = ?
+                        SET codigo = %s,
+                            codigo_barras = %s,
+                            nombre = %s,
+                            categoria = %s,
+                            precio = %s,
+                            cantidad = %s,
+                            vencimiento = %s
+                        WHERE id = %s
                     """, (
                         editar_codigo.strip(),
                         editar_barra.strip() or None,
@@ -607,18 +557,22 @@ def mostrar_productos():
                     st.session_state["producto_cargado"] = None
                     st.rerun()
 
-                except sqlite3.IntegrityError:
+                except psycopg2.IntegrityError:
+
+                    conexion.rollback()
 
                     st.error(
                         "Ese código interno o código de barras "
                         "ya pertenece a otro medicamento."
                     )
 
-                except sqlite3.Error as error:
+                except psycopg2.Error as error:
 
+                    conexion.rollback()
                     st.error(f"Error al actualizar: {error}")
 
                 finally:
+                    cursor.close()
                     conexion.close()
 
         with col_cancelar:
@@ -642,22 +596,26 @@ def mostrar_productos():
     conexion = conectar_db()
     cursor = conexion.cursor()
 
-    cursor.execute("""
-        SELECT COUNT(*), COALESCE(SUM(cantidad), 0)
-        FROM productos
-    """)
+    try:
 
-    total_productos, total_unidades = cursor.fetchone()
+        cursor.execute("""
+            SELECT COUNT(*), COALESCE(SUM(cantidad), 0)
+            FROM productos
+        """)
 
-    cursor.execute("""
-        SELECT COUNT(*)
-        FROM productos
-        WHERE cantidad <= 5
-    """)
+        total_productos, total_unidades = cursor.fetchone()
 
-    bajo_inventario = cursor.fetchone()[0]
+        cursor.execute("""
+            SELECT COUNT(*)
+            FROM productos
+            WHERE cantidad <= 5
+        """)
 
-    conexion.close()
+        bajo_inventario = cursor.fetchone()[0]
+
+    finally:
+        cursor.close()
+        conexion.close()
 
     col1, col2, col3 = st.columns(3)
 

@@ -1,14 +1,10 @@
 import streamlit as st
-import sqlite3
+import psycopg2
 import hashlib
+import secrets
+import hmac
 
-
-# ==========================================
-# CONEXIÓN A LA BASE DE DATOS
-# ==========================================
-
-def conectar():
-    return sqlite3.connect("farmacia.db")
+from database import conectar_db
 
 
 # ==========================================
@@ -49,57 +45,214 @@ def tiene_permiso(rol, modulo):
 
 
 def exigir_permiso(modulo):
+
     rol = st.session_state.get("rol")
 
     if not tiene_permiso(rol, modulo):
-        st.error("No tienes autorización para acceder a este módulo.")
+        st.error(
+            "No tienes autorización para acceder a este módulo."
+        )
         st.stop()
 
 
 # ==========================================
-# CREAR TABLA DE USUARIOS
+# PROTECCIÓN DE CONTRASEÑAS
 # ==========================================
 
-def crear_tabla_usuarios():
+ITERACIONES = 600000
 
-    conexion = conectar()
-    cursor = conexion.cursor()
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS usuarios (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nombre TEXT NOT NULL,
-            usuario TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            rol TEXT NOT NULL
-        )
-    """)
+def generar_password_hash(password):
 
-    conexion.commit()
+    salt = secrets.token_hex(16)
 
-    cursor.execute("SELECT id FROM usuarios LIMIT 1")
-    existe = cursor.fetchone()
+    resultado = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        ITERACIONES
+    )
 
-    if not existe:
+    return (
+        f"pbkdf2_sha256${ITERACIONES}$"
+        f"{salt}${resultado.hex()}"
+    )
 
-        password = hashlib.sha256(
-            "Liebe2026*".encode()
+
+def verificar_password(password, password_guardada):
+
+    try:
+
+        partes = password_guardada.split("$")
+
+        # Contraseñas nuevas con PBKDF2
+
+        if len(partes) == 4 and partes[0] == "pbkdf2_sha256":
+
+            iteraciones = int(partes[1])
+            salt = partes[2]
+            hash_guardado = partes[3]
+
+            resultado = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode("utf-8"),
+                salt.encode("utf-8"),
+                iteraciones
+            )
+
+            return hmac.compare_digest(
+                resultado.hex(),
+                hash_guardado
+            )
+
+        # Compatibilidad temporal con SHA-256 antiguo
+
+        hash_antiguo = hashlib.sha256(
+            password.encode("utf-8")
         ).hexdigest()
 
+        return hmac.compare_digest(
+            hash_antiguo,
+            password_guardada
+        )
+
+    except (ValueError, TypeError):
+        return False
+
+
+# ==========================================
+# COMPROBAR USUARIOS REGISTRADOS
+# ==========================================
+
+def contar_usuarios():
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
         cursor.execute("""
-            INSERT INTO usuarios
-            (nombre, usuario, password, rol)
-            VALUES (?, ?, ?, ?)
-        """, (
-            "Administrador",
-            "admin",
-            password,
-            "Administrador"
-        ))
+            SELECT COUNT(*)
+            FROM usuarios
+        """)
 
-        conexion.commit()
+        return cursor.fetchone()[0]
 
-    conexion.close()
+    finally:
+
+        cursor.close()
+        conexion.close()
+
+
+# ==========================================
+# CONFIGURAR PRIMER ADMINISTRADOR
+# ==========================================
+
+def configurar_administrador_inicial():
+
+    st.title("Farmacia Liebe")
+    st.subheader("Configuración inicial")
+
+    st.info(
+        "Todavía no hay usuarios registrados. "
+        "Crea el primer administrador para comenzar."
+    )
+
+    with st.form("configurar_administrador"):
+
+        nombre = st.text_input("Nombre del administrador")
+        usuario = st.text_input("Nombre de usuario")
+
+        password = st.text_input(
+            "Crear contraseña",
+            type="password"
+        )
+
+        confirmar = st.text_input(
+            "Confirmar contraseña",
+            type="password"
+        )
+
+        guardar = st.form_submit_button(
+            "Crear administrador",
+            use_container_width=True
+        )
+
+    if guardar:
+
+        if not nombre.strip() or not usuario.strip() or not password:
+
+            st.warning("Completa todos los campos.")
+
+        elif len(password) < 12:
+
+            st.warning(
+                "Utiliza una contraseña de al menos 12 caracteres."
+            )
+
+        elif password != confirmar:
+
+            st.error("Las contraseñas no coinciden.")
+
+        else:
+
+            conexion = conectar_db()
+            cursor = conexion.cursor()
+
+            try:
+
+                # Bloquea la tabla durante la comprobación inicial
+                cursor.execute("""
+                    LOCK TABLE usuarios IN SHARE ROW EXCLUSIVE MODE
+                """)
+
+                cursor.execute("""
+                    SELECT COUNT(*)
+                    FROM usuarios
+                """)
+
+                if cursor.fetchone()[0] > 0:
+
+                    st.error(
+                        "Ya existe un usuario. "
+                        "Recarga la página e inicia sesión."
+                    )
+                    return
+
+                password_hash = generar_password_hash(password)
+
+                cursor.execute("""
+                    INSERT INTO usuarios
+                    (nombre, usuario, password, rol)
+                    VALUES (%s, %s, %s, %s)
+                """, (
+                    nombre.strip(),
+                    usuario.strip(),
+                    password_hash,
+                    "Administrador"
+                ))
+
+                conexion.commit()
+
+                st.success(
+                    "Administrador creado correctamente. "
+                    "Ahora puedes iniciar sesión."
+                )
+
+                st.rerun()
+
+            except psycopg2.Error as error:
+
+                conexion.rollback()
+
+                st.error(
+                    f"No se pudo crear el administrador: {error}"
+                )
+
+            finally:
+
+                cursor.close()
+                conexion.close()
 
 
 # ==========================================
@@ -108,24 +261,51 @@ def crear_tabla_usuarios():
 
 def verificar_acceso(usuario, password):
 
-    conexion = conectar()
+    conexion = conectar_db()
     cursor = conexion.cursor()
 
-    password_hash = hashlib.sha256(
-        password.encode()
-    ).hexdigest()
+    try:
 
-    cursor.execute("""
-        SELECT nombre, usuario, rol
-        FROM usuarios
-        WHERE usuario = ? AND password = ?
-    """, (usuario.strip(), password_hash))
+        cursor.execute("""
+            SELECT id, nombre, usuario, password, rol
+            FROM usuarios
+            WHERE usuario = %s
+        """, (usuario.strip(),))
 
-    resultado = cursor.fetchone()
+        resultado = cursor.fetchone()
 
-    conexion.close()
+        if not resultado:
+            return None
 
-    return resultado
+        id_usuario = resultado[0]
+        nombre = resultado[1]
+        usuario_db = resultado[2]
+        password_guardada = resultado[3]
+        rol = resultado[4]
+
+        if not verificar_password(password, password_guardada):
+            return None
+
+        # Actualizar contraseñas antiguas al nuevo formato
+
+        if not password_guardada.startswith("pbkdf2_sha256$"):
+
+            nuevo_hash = generar_password_hash(password)
+
+            cursor.execute("""
+                UPDATE usuarios
+                SET password = %s
+                WHERE id = %s
+            """, (nuevo_hash, id_usuario))
+
+            conexion.commit()
+
+        return nombre, usuario_db, rol
+
+    finally:
+
+        cursor.close()
+        conexion.close()
 
 
 # ==========================================
@@ -134,7 +314,10 @@ def verificar_acceso(usuario, password):
 
 def mostrar_login():
 
-    crear_tabla_usuarios()
+    if contar_usuarios() == 0:
+
+        configurar_administrador_inicial()
+        return
 
     st.title("Farmacia Liebe")
     st.subheader("Inicio de sesión")
@@ -155,24 +338,33 @@ def mostrar_login():
 
     if ingresar:
 
-        resultado = verificar_acceso(
-            usuario,
-            password
-        )
+        try:
 
-        if resultado:
+            resultado = verificar_acceso(
+                usuario,
+                password
+            )
 
-            st.session_state["autenticado"] = True
-            st.session_state["nombre_usuario"] = resultado[0]
-            st.session_state["usuario"] = resultado[1]
-            st.session_state["rol"] = resultado[2]
+            if resultado:
 
-            st.success("Inicio de sesión correcto.")
-            st.rerun()
+                st.session_state["autenticado"] = True
+                st.session_state["nombre_usuario"] = resultado[0]
+                st.session_state["usuario"] = resultado[1]
+                st.session_state["rol"] = resultado[2]
 
-        else:
+                st.success("Inicio de sesión correcto.")
+                st.rerun()
 
-            st.error("Usuario o contraseña incorrectos.")
+            else:
+
+                st.error("Usuario o contraseña incorrectos.")
+
+        except Exception:
+
+            st.error(
+                "No se pudo verificar el acceso. "
+                "Comprueba la conexión con la base de datos."
+            )
 
 
 # ==========================================
@@ -238,10 +430,10 @@ def registrar_usuario():
 
             st.warning("Completa todos los campos.")
 
-        elif len(password) < 8:
+        elif len(password) < 12:
 
             st.warning(
-                "La contraseña debe tener al menos 8 caracteres."
+                "La contraseña debe tener al menos 12 caracteres."
             )
 
         elif password != confirmar_password:
@@ -250,19 +442,17 @@ def registrar_usuario():
 
         else:
 
-            conexion = conectar()
+            conexion = conectar_db()
             cursor = conexion.cursor()
 
             try:
 
-                password_hash = hashlib.sha256(
-                    password.encode()
-                ).hexdigest()
+                password_hash = generar_password_hash(password)
 
                 cursor.execute("""
                     INSERT INTO usuarios
                     (nombre, usuario, password, rol)
-                    VALUES (?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s)
                 """, (
                     nombre.strip(),
                     usuario.strip(),
@@ -278,14 +468,22 @@ def registrar_usuario():
 
                 st.rerun()
 
-            except sqlite3.IntegrityError:
+            except psycopg2.IntegrityError:
+
+                conexion.rollback()
 
                 st.error(
                     "Ese nombre de usuario ya está registrado."
                 )
 
+            except psycopg2.Error as error:
+
+                conexion.rollback()
+                st.error(f"No se pudo registrar el usuario: {error}")
+
             finally:
 
+                cursor.close()
                 conexion.close()
 
 
@@ -295,17 +493,23 @@ def registrar_usuario():
 
 def consultar_usuarios():
 
-    conexion = conectar()
+    conexion = conectar_db()
+    cursor = conexion.cursor()
 
-    usuarios = conexion.execute("""
-        SELECT id, nombre, usuario, rol
-        FROM usuarios
-        ORDER BY nombre
-    """).fetchall()
+    try:
 
-    conexion.close()
+        cursor.execute("""
+            SELECT id, nombre, usuario, rol
+            FROM usuarios
+            ORDER BY nombre
+        """)
 
-    return usuarios
+        return cursor.fetchall()
+
+    finally:
+
+        cursor.close()
+        conexion.close()
 
 
 # ==========================================
@@ -353,28 +557,55 @@ def modificar_rol():
 
     if guardar:
 
-        conexion = conectar()
+        conexion = conectar_db()
         cursor = conexion.cursor()
 
-        cursor.execute("""
-            UPDATE usuarios
-            SET rol = ?
-            WHERE id = ?
-        """, (nuevo_rol, id_usuario))
+        try:
 
-        conexion.commit()
-        conexion.close()
+            if rol_actual == "Administrador" and nuevo_rol != "Administrador":
 
-        # Actualizar el rol de la sesión si es el usuario actual
-        if trabajador[2] == st.session_state.get("usuario"):
+                cursor.execute("""
+                    SELECT COUNT(*)
+                    FROM usuarios
+                    WHERE rol = 'Administrador'
+                """)
 
-            st.session_state["rol"] = nuevo_rol
+                total_administradores = cursor.fetchone()[0]
 
-        st.success(
-            f"El acceso de {trabajador[1]} fue actualizado."
-        )
+                if total_administradores <= 1:
 
-        st.rerun()
+                    st.error(
+                        "No puedes quitar el acceso al único administrador."
+                    )
+                    return
+
+            cursor.execute("""
+                UPDATE usuarios
+                SET rol = %s
+                WHERE id = %s
+            """, (nuevo_rol, id_usuario))
+
+            conexion.commit()
+
+            if trabajador[2] == st.session_state.get("usuario"):
+
+                st.session_state["rol"] = nuevo_rol
+
+            st.success(
+                f"El acceso de {trabajador[1]} fue actualizado."
+            )
+
+            st.rerun()
+
+        except psycopg2.Error as error:
+
+            conexion.rollback()
+            st.error(f"No se pudo modificar el acceso: {error}")
+
+        finally:
+
+            cursor.close()
+            conexion.close()
 
 
 # ==========================================
@@ -382,8 +613,6 @@ def modificar_rol():
 # ==========================================
 
 def mostrar_usuarios():
-
-    crear_tabla_usuarios()
 
     exigir_permiso("Usuarios")
 
