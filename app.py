@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from database import conectar_db
 from productos import mostrar_productos
 from inventario import mostrar_inventario
-from ventas import mostrar_ventas
+from ventas import mostrar_ventas, mostrar_historial_anulacion
 from proveedores import mostrar_proveedores
 from reportes import mostrar_reportes
 from usuarios import mostrar_login, cerrar_sesion, mostrar_usuarios
@@ -151,8 +151,6 @@ def obtener_datos_inicio():
         inicio_mes = hoy.replace(day=1).isoformat()
         inicio_semana = (hoy - timedelta(days=6)).isoformat()
 
-        # PRODUCTOS
-
         productos = consultar_dataframe(
             conexion,
             "SELECT * FROM productos"
@@ -193,8 +191,6 @@ def obtener_datos_inicio():
                     and not pd.isna(fecha)
                     and hoy <= fecha <= hoy + timedelta(days=30)
                 )
-
-        # FACTURAS
 
         facturas_hoy = consultar_dataframe(
             conexion,
@@ -255,8 +251,6 @@ def obtener_datos_inicio():
             (fecha_hoy,)
         )
 
-        # VENTAS POR DÍA
-
         datos_grafico = consultar_dataframe(
             conexion,
             """
@@ -292,8 +286,6 @@ def obtener_datos_inicio():
                 ventas_grafico["Fecha"] == fecha_fila,
                 "Ventas"
             ] = float(fila["total"] or 0)
-
-        # ÚLTIMOS MOVIMIENTOS DE VENTAS
 
         ventas_recientes = consultar_dataframe(
             conexion,
@@ -367,6 +359,7 @@ with st.sidebar:
         opciones = {
             "🏠  Inicio": "Inicio",
             "🛒  Punto de Venta": "Punto de Venta",
+            "📑  Historial y reversión de ventas": "Historial y reversión de ventas",
             "📦  Inventario": "Inventario",
             "💊  Productos": "Productos",
             "🚚  Proveedores": "Proveedores",
@@ -601,6 +594,23 @@ if opcion == "Inicio":
 
 elif opcion == "Punto de Venta":
     mostrar_ventas()
+
+
+# ==========================================
+# HISTORIAL Y REVERSIÓN DE VENTAS
+# ==========================================
+
+elif opcion == "Historial y reversión de ventas":
+
+    st.title("📑 Historial y reversión de ventas")
+
+    st.write(
+        "Consulta las ventas realizadas y reversa una factura "
+        "cuando sea necesario. Al reversarla, las cantidades "
+        "de los productos deben regresar al inventario."
+    )
+
+    mostrar_historial_anulacion()
 
 
 # ==========================================

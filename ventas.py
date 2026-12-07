@@ -38,7 +38,10 @@ def convertir_fecha(fecha):
         return None
 
     try:
-        return datetime.strptime(str(fecha)[:10], "%Y-%m-%d").date()
+        return datetime.strptime(
+            str(fecha)[:10],
+            "%Y-%m-%d"
+        ).date()
     except Exception:
         return None
 
@@ -129,7 +132,10 @@ def generar_pdf(factura):
     )
 
     elementos.append(
-        Paragraph("COMPROBANTE DE VENTA", estilos["Heading2"])
+        Paragraph(
+            "COMPROBANTE DE VENTA",
+            estilos["Heading2"]
+        )
     )
 
     elementos.append(Spacer(1, 10))
@@ -242,7 +248,7 @@ def generar_pdf(factura):
 
 
 # =====================================================
-# MOSTRAR FACTURA EN PANTALLA
+# MOSTRAR FACTURA
 # =====================================================
 
 def mostrar_factura(factura):
@@ -287,7 +293,7 @@ def mostrar_factura(factura):
 
 
 # =====================================================
-# REGISTRAR VENTA EN LA BASE DE DATOS
+# REGISTRAR VENTA
 # =====================================================
 
 def registrar_venta(
@@ -303,7 +309,9 @@ def registrar_venta(
 
     try:
 
-        fecha = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        fecha = datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
 
         factura_id = datetime.now().strftime(
             "F-%Y%m%d-%H%M%S-%f"
@@ -314,7 +322,7 @@ def registrar_venta(
 
         subtotal = Decimal("0.00")
 
-        # 1. VERIFICAR Y BLOQUEAR LOS PRODUCTOS
+        # BLOQUEAR Y VERIFICAR PRODUCTOS
 
         for item in carrito:
 
@@ -361,7 +369,9 @@ def registrar_venta(
 
             precio = dinero(precio)
 
-            total_linea = dinero(precio * cantidad)
+            total_linea = dinero(
+                precio * cantidad
+            )
 
             subtotal += total_linea
 
@@ -376,7 +386,7 @@ def registrar_venta(
         if not productos_bloqueados:
             raise ValueError("El carrito está vacío.")
 
-        # 2. CALCULAR TOTALES
+        # CALCULAR TOTALES
 
         descuento = dinero(descuento)
         recibido = dinero(recibido)
@@ -384,17 +394,20 @@ def registrar_venta(
         if descuento < 0 or descuento > subtotal:
             raise ValueError("El descuento no es válido.")
 
-        total_final = dinero(subtotal - descuento)
+        total_final = dinero(
+            subtotal - descuento
+        )
 
         if recibido < total_final:
             raise ValueError(
-                "El dinero recibido no cubre el total de la venta."
+                "El dinero recibido no cubre el total."
             )
 
-        cambio = dinero(recibido - total_final)
+        cambio = dinero(
+            recibido - total_final
+        )
 
-        # 3. REGISTRAR PRIMERO LA FACTURA
-        # Esto evita el error de clave foránea.
+        # INSERTAR FACTURA PADRE
 
         cursor.execute("""
             INSERT INTO facturas (
@@ -421,8 +434,7 @@ def registrar_venta(
             cambio
         ))
 
-        # 4. REGISTRAR LOS PRODUCTOS DE LA VENTA
-        # Y DESCONTAR LAS EXISTENCIAS.
+        # INSERTAR DETALLES Y DESCONTAR INVENTARIO
 
         descuento_restante = descuento
 
@@ -494,8 +506,6 @@ def registrar_venta(
                 "total": float(total_linea)
             })
 
-        # 5. CONFIRMAR TODA LA OPERACIÓN
-
         conexion.commit()
 
         factura = {
@@ -514,14 +524,384 @@ def registrar_venta(
         return factura
 
     except Exception:
-
         conexion.rollback()
         raise
 
     finally:
-
         cursor.close()
         conexion.close()
+
+
+# =====================================================
+# ANULAR VENTA Y DEVOLVER INVENTARIO
+# =====================================================
+
+def anular_venta(factura_id, motivo):
+
+    if st.session_state.get("rol") != "Administrador":
+        raise PermissionError(
+            "No tienes permiso para anular ventas."
+        )
+
+    motivo = motivo.strip()
+
+    if not motivo:
+        raise ValueError(
+            "Debes escribir el motivo de la anulación."
+        )
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
+        cursor.execute("""
+            SELECT factura_id, estado
+            FROM facturas
+            WHERE factura_id = %s
+            FOR UPDATE
+        """, (factura_id,))
+
+        factura = cursor.fetchone()
+
+        if not factura:
+            raise ValueError("La factura no existe.")
+
+        if (factura[1] or "ACTIVA") != "ACTIVA":
+            raise ValueError(
+                "Esta factura ya fue anulada anteriormente."
+            )
+
+        cursor.execute("""
+            SELECT codigo, SUM(cantidad)
+            FROM ventas
+            WHERE factura_id = %s
+            GROUP BY codigo
+            ORDER BY codigo
+        """, (factura_id,))
+
+        productos = cursor.fetchall()
+
+        if not productos:
+            raise ValueError(
+                "La factura no tiene productos registrados."
+            )
+
+        # Verificar todos los productos antes de modificar stock.
+
+        for codigo, cantidad in productos:
+
+            cursor.execute("""
+                SELECT codigo
+                FROM productos
+                WHERE codigo = %s
+                FOR UPDATE
+            """, (codigo,))
+
+            if not cursor.fetchone():
+                raise ValueError(
+                    f"No se encontró el producto {codigo}. "
+                    "No se modificó el inventario."
+                )
+
+        # Devolver las cantidades.
+
+        for codigo, cantidad in productos:
+
+            cursor.execute("""
+                UPDATE productos
+                SET cantidad = cantidad + %s
+                WHERE codigo = %s
+            """, (int(cantidad), codigo))
+
+            if cursor.rowcount != 1:
+                raise ValueError(
+                    f"No se pudo devolver el producto {codigo}."
+                )
+
+        usuario = st.session_state.get(
+            "nombre_usuario",
+            "Administrador"
+        )
+
+        cursor.execute("""
+            UPDATE facturas
+            SET
+                estado = 'ANULADA',
+                fecha_anulacion = CURRENT_TIMESTAMP,
+                motivo_anulacion = %s,
+                anulada_por = %s
+            WHERE factura_id = %s
+              AND estado = 'ACTIVA'
+        """, (
+            motivo,
+            usuario,
+            factura_id
+        ))
+
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "No se pudo actualizar el estado de la factura."
+            )
+
+        conexion.commit()
+
+        return True
+
+    except Exception:
+        conexion.rollback()
+        raise
+
+    finally:
+        cursor.close()
+        conexion.close()
+
+
+# =====================================================
+# HISTORIAL DE FACTURAS Y ANULACIONES
+# =====================================================
+
+def mostrar_historial_anulacion():
+
+    st.divider()
+
+    st.header("📋 Historial y anulación de ventas")
+
+    if st.session_state.get("rol") != "Administrador":
+        st.error("No tienes autorización para acceder.")
+        return
+
+    conexion = conectar_db()
+
+    try:
+
+        busqueda = st.text_input(
+            "Buscar factura por número",
+            placeholder="Escribe el número de factura",
+            key="buscar_factura_historial"
+        ).strip()
+
+        cursor = conexion.cursor()
+
+        if busqueda:
+            cursor.execute("""
+                SELECT
+                    factura_id,
+                    fecha,
+                    cliente,
+                    metodo_pago,
+                    total,
+                    estado
+                FROM facturas
+                WHERE factura_id ILIKE %s
+                ORDER BY fecha DESC
+                LIMIT 50
+            """, (f"%{busqueda}%",))
+        else:
+            cursor.execute("""
+                SELECT
+                    factura_id,
+                    fecha,
+                    cliente,
+                    metodo_pago,
+                    total,
+                    estado
+                FROM facturas
+                ORDER BY fecha DESC
+                LIMIT 50
+            """)
+
+        registros = cursor.fetchall()
+
+        historial = pd.DataFrame(
+            registros,
+            columns=[
+                "Factura",
+                "Fecha",
+                "Cliente",
+                "Método de pago",
+                "Total",
+                "Estado"
+            ]
+        )
+
+        cursor.close()
+
+    except Exception as error:
+        st.error("No se pudo cargar el historial.")
+        st.error(str(error))
+        return
+
+    finally:
+        conexion.close()
+
+    if historial.empty:
+        st.info("No se encontraron facturas.")
+        return
+
+    st.subheader("Facturas registradas")
+
+    st.dataframe(
+        historial,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.subheader("Consultar factura")
+
+    factura_seleccionada = st.selectbox(
+        "Seleccionar factura",
+        options=historial["Factura"].astype(str).tolist(),
+        key="factura_para_anular"
+    )
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
+        cursor.execute("""
+            SELECT
+                factura_id,
+                fecha,
+                cliente,
+                metodo_pago,
+                subtotal,
+                descuento,
+                total,
+                estado,
+                motivo_anulacion,
+                fecha_anulacion,
+                anulada_por
+            FROM facturas
+            WHERE factura_id = %s
+        """, (factura_seleccionada,))
+
+        factura = cursor.fetchone()
+
+        cursor.execute("""
+            SELECT
+                codigo,
+                nombre,
+                cantidad,
+                precio_unitario,
+                total
+            FROM ventas
+            WHERE factura_id = %s
+            ORDER BY id
+        """, (factura_seleccionada,))
+
+        detalles = cursor.fetchall()
+
+    except Exception as error:
+        st.error("No se pudo consultar la factura.")
+        st.error(str(error))
+        return
+
+    finally:
+        cursor.close()
+        conexion.close()
+
+    if not factura:
+        st.warning("Factura no encontrada.")
+        return
+
+    st.write(f"**Factura:** {factura[0]}")
+    st.write(f"**Fecha:** {factura[1]}")
+    st.write(f"**Cliente:** {factura[2]}")
+    st.write(f"**Método de pago:** {factura[3]}")
+
+    detalle_df = pd.DataFrame(
+        detalles,
+        columns=[
+            "Código",
+            "Producto",
+            "Cantidad",
+            "Precio unitario",
+            "Total"
+        ]
+    )
+
+    st.write("**Productos vendidos:**")
+
+    st.dataframe(
+        detalle_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.write(f"**Subtotal:** C$ {float(factura[4]):.2f}")
+    st.write(f"**Descuento:** C$ {float(factura[5]):.2f}")
+    st.write(f"**Total:** C$ {float(factura[6]):.2f}")
+
+    if factura[7] == "ANULADA":
+
+        st.error("Esta factura está ANULADA.")
+
+        st.write(
+            f"**Motivo:** {factura[8] or 'No registrado'}"
+        )
+
+        st.write(
+            f"**Fecha de anulación:** {factura[9] or 'No registrada'}"
+        )
+
+        st.write(
+            f"**Anulada por:** {factura[10] or 'No registrado'}"
+        )
+
+        return
+
+    st.success("Esta factura está ACTIVA.")
+
+    st.warning(
+        "Al anular esta factura, los productos vendidos "
+        "serán devueltos al inventario."
+    )
+
+    motivo = st.text_area(
+        "Motivo de anulación",
+        placeholder="Escribe el motivo de la anulación",
+        key="motivo_anulacion_venta"
+    )
+
+    confirmar = st.checkbox(
+        "Confirmo que deseo anular esta factura.",
+        key="confirmar_anulacion_venta"
+    )
+
+    if st.button(
+        "🔴 ANULAR VENTA Y DEVOLVER INVENTARIO",
+        use_container_width=True,
+        type="primary"
+    ):
+
+        if not motivo.strip():
+            st.error("Debes escribir el motivo.")
+        elif not confirmar:
+            st.error("Debes confirmar la anulación.")
+        else:
+            try:
+
+                with st.spinner("Procesando anulación..."):
+                    anular_venta(
+                        factura_seleccionada,
+                        motivo
+                    )
+
+                st.success(
+                    "Factura anulada y productos devueltos "
+                    "correctamente al inventario."
+                )
+
+                st.rerun()
+
+            except Exception as error:
+                st.error(
+                    "No se pudo completar la anulación. "
+                    "Los cambios fueron revertidos."
+                )
+                st.error(str(error))
 
 
 # =====================================================
@@ -532,15 +912,11 @@ def mostrar_ventas():
 
     st.title("🛒 Punto de venta")
 
-    # INICIALIZAR VARIABLES DE SESIÓN
-
     if "carrito_ventas" not in st.session_state:
         st.session_state.carrito_ventas = []
 
     if "ultima_factura" not in st.session_state:
         st.session_state.ultima_factura = None
-
-    # CARGAR PRODUCTOS
 
     try:
         productos = cargar_productos()
@@ -552,324 +928,327 @@ def mostrar_ventas():
 
     if productos.empty:
         st.warning("No hay productos disponibles para vender.")
-        return
-
-    # =================================================
-    # AGREGAR PRODUCTOS
-    # =================================================
-
-    st.subheader("Agregar productos")
-
-    busqueda = st.text_input(
-        "Buscar medicamento por nombre o código",
-        placeholder="Escribe el nombre o código del medicamento",
-        key="busqueda_ventas"
-    ).strip()
-
-    disponibles = productos.copy()
-
-    if busqueda:
-
-        mascara = (
-            disponibles["nombre"].fillna("").astype(str).str.contains(
-                busqueda,
-                case=False,
-                regex=False
-            )
-            |
-            disponibles["codigo"].fillna("").astype(str).str.contains(
-                busqueda,
-                case=False,
-                regex=False
-            )
-            |
-            disponibles["codigo_barras"].fillna("").astype(str).str.contains(
-                busqueda,
-                case=False,
-                regex=False
-            )
-        )
-
-        disponibles = disponibles[mascara]
-
-    if disponibles.empty:
-
-        st.warning("No se encontraron productos con esa búsqueda.")
 
     else:
 
-        opciones = {}
+        # =============================================
+        # AGREGAR PRODUCTOS
+        # =============================================
 
-        for _, producto in disponibles.iterrows():
+        st.subheader("Agregar productos")
 
-            etiqueta = (
-                f"{producto['nombre']} | "
-                f"Código: {producto['codigo']} | "
-                f"Stock: {producto['cantidad']} | "
-                f"C$ {float(producto['precio']):.2f}"
+        busqueda = st.text_input(
+            "Buscar medicamento por nombre o código",
+            placeholder="Escribe el nombre o código del medicamento",
+            key="busqueda_ventas"
+        ).strip()
+
+        disponibles = productos.copy()
+
+        if busqueda:
+
+            mascara = (
+                disponibles["nombre"].fillna("").astype(str).str.contains(
+                    busqueda,
+                    case=False,
+                    regex=False
+                )
+                |
+                disponibles["codigo"].fillna("").astype(str).str.contains(
+                    busqueda,
+                    case=False,
+                    regex=False
+                )
+                |
+                disponibles["codigo_barras"].fillna("").astype(str).str.contains(
+                    busqueda,
+                    case=False,
+                    regex=False
+                )
             )
 
-            opciones[etiqueta] = producto["codigo"]
+            disponibles = disponibles[mascara]
 
-        seleccion = st.selectbox(
-            "Seleccionar medicamento",
-            options=list(opciones.keys()),
-            key="producto_seleccionado_ventas"
-        )
+        if disponibles.empty:
 
-        codigo_seleccionado = opciones[seleccion]
+            st.warning(
+                "No se encontraron productos con esa búsqueda."
+            )
 
-        producto_seleccionado = disponibles[
-            disponibles["codigo"] == codigo_seleccionado
-        ].iloc[0]
+        else:
 
-        tipo, mensaje = estado_vencimiento(
-            producto_seleccionado["vencimiento"]
-        )
+            opciones = {}
 
-        if tipo == "danger":
-            st.error(mensaje)
+            for _, producto in disponibles.iterrows():
 
-        elif tipo == "warning":
-            st.warning(mensaje)
+                etiqueta = (
+                    f"{producto['nombre']} | "
+                    f"Código: {producto['codigo']} | "
+                    f"Stock: {producto['cantidad']} | "
+                    f"C$ {float(producto['precio']):.2f}"
+                )
 
-        cantidad = st.number_input(
-            "Cantidad",
-            min_value=1,
-            max_value=int(producto_seleccionado["cantidad"]),
-            value=1,
-            step=1,
-            key="cantidad_producto_ventas"
-        )
+                opciones[etiqueta] = producto["codigo"]
 
-        if st.button(
-            "Agregar al carrito",
-            use_container_width=True
-        ):
+            seleccion = st.selectbox(
+                "Seleccionar medicamento",
+                options=list(opciones.keys()),
+                key="producto_seleccionado_ventas"
+            )
+
+            codigo_seleccionado = opciones[seleccion]
+
+            producto_seleccionado = disponibles[
+                disponibles["codigo"] == codigo_seleccionado
+            ].iloc[0]
+
+            tipo, mensaje = estado_vencimiento(
+                producto_seleccionado["vencimiento"]
+            )
 
             if tipo == "danger":
+                st.error(mensaje)
+            elif tipo == "warning":
+                st.warning(mensaje)
 
-                st.error("No se pueden vender productos vencidos.")
+            cantidad = st.number_input(
+                "Cantidad",
+                min_value=1,
+                max_value=int(producto_seleccionado["cantidad"]),
+                value=1,
+                step=1,
+                key="cantidad_producto_ventas"
+            )
 
-            else:
+            if st.button(
+                "Agregar al carrito",
+                use_container_width=True
+            ):
 
-                carrito = st.session_state.carrito_ventas
+                if tipo == "danger":
 
-                encontrado = False
+                    st.error(
+                        "No se pueden vender productos vencidos."
+                    )
 
-                for item in carrito:
+                else:
 
-                    if item["codigo"] == codigo_seleccionado:
+                    carrito = st.session_state.carrito_ventas
 
-                        nueva_cantidad = (
-                            item["cantidad"] + int(cantidad)
-                        )
+                    encontrado = False
 
-                        if nueva_cantidad > int(
-                            producto_seleccionado["cantidad"]
-                        ):
+                    for item in carrito:
 
-                            st.error(
-                                "La cantidad supera las existencias disponibles."
+                        if item["codigo"] == codigo_seleccionado:
+
+                            nueva_cantidad = (
+                                item["cantidad"] + int(cantidad)
                             )
 
+                            if nueva_cantidad > int(
+                                producto_seleccionado["cantidad"]
+                            ):
+
+                                st.error(
+                                    "La cantidad supera las existencias disponibles."
+                                )
+
+                                encontrado = True
+                                break
+
+                            item["cantidad"] = nueva_cantidad
                             encontrado = True
                             break
 
-                        item["cantidad"] = nueva_cantidad
-                        encontrado = True
-                        break
+                    if not encontrado:
 
-                if not encontrado:
-
-                    carrito.append({
-                        "codigo": codigo_seleccionado,
-                        "nombre": producto_seleccionado["nombre"],
-                        "precio": float(producto_seleccionado["precio"]),
-                        "cantidad": int(cantidad)
-                    })
-
-                st.session_state.carrito_ventas = carrito
-
-                st.success("Producto agregado al carrito.")
-
-                st.rerun()
-
-    # =================================================
-    # MOSTRAR CARRITO
-    # =================================================
-
-    st.divider()
-
-    st.subheader("🧺 Carrito de compra")
-
-    carrito = st.session_state.carrito_ventas
-
-    if not carrito:
-
-        st.info("Todavía no has agregado productos.")
-
-    else:
-
-        subtotal = Decimal("0.00")
-
-        for indice, item in enumerate(carrito):
-
-            total_linea = dinero(
-                Decimal(str(item["precio"])) * item["cantidad"]
-            )
-
-            subtotal += total_linea
-
-            col1, col2, col3, col4 = st.columns([4, 2, 2, 1])
-
-            with col1:
-                st.write(f"**{item['nombre']}**")
-
-            with col2:
-                st.write(f"Cantidad: {item['cantidad']}")
-
-            with col3:
-                st.write(f"C$ {total_linea:.2f}")
-
-            with col4:
-
-                if st.button(
-                    "❌",
-                    key=f"eliminar_producto_{indice}"
-                ):
-
-                    carrito.pop(indice)
+                        carrito.append({
+                            "codigo": codigo_seleccionado,
+                            "nombre": producto_seleccionado["nombre"],
+                            "precio": float(producto_seleccionado["precio"]),
+                            "cantidad": int(cantidad)
+                        })
 
                     st.session_state.carrito_ventas = carrito
 
+                    st.success("Producto agregado al carrito.")
+
                     st.rerun()
 
-        st.write(f"**Subtotal: C$ {subtotal:.2f}**")
-
-        if st.button("Vaciar carrito"):
-
-            st.session_state.carrito_ventas = []
-
-            st.rerun()
-
-        # =================================================
-        # DATOS DE LA VENTA
-        # =================================================
+        # =============================================
+        # CARRITO
+        # =============================================
 
         st.divider()
 
-        st.subheader("Datos de la venta")
+        st.subheader("🧺 Carrito de compra")
 
-        cliente = st.text_input(
-            "Nombre del cliente",
-            value="Cliente general",
-            key="cliente_ventas"
-        )
+        carrito = st.session_state.carrito_ventas
 
-        metodo_pago = st.selectbox(
-            "Método de pago",
-            [
-                "Efectivo",
-                "Transferencia",
-                "Tarjeta",
-                "Otro"
-            ],
-            key="metodo_pago_ventas"
-        )
+        if not carrito:
 
-        descuento_valor = st.number_input(
-            "Descuento en córdobas (C$)",
-            min_value=0.0,
-            max_value=float(subtotal),
-            value=0.0,
-            step=1.0,
-            key="descuento_ventas"
-        )
+            st.info("Todavía no has agregado productos.")
 
-        total_final = dinero(
-            subtotal - dinero(descuento_valor)
-        )
-
-        st.subheader(f"TOTAL A PAGAR: C$ {total_final:.2f}")
-
-        recibido = st.number_input(
-            "Dinero recibido (C$)",
-            min_value=0.0,
-            value=float(total_final),
-            step=1.0,
-            key="recibido_ventas"
-        )
-
-        cambio = dinero(
-            Decimal(str(recibido)) - total_final
-        )
-
-        if cambio >= 0:
-            st.success(f"Cambio: C$ {cambio:.2f}")
         else:
-            st.warning(
-                f"Falta: C$ {abs(cambio):.2f}"
-            )
 
-        # =================================================
-        # CONFIRMAR VENTA
-        # =================================================
+            subtotal = Decimal("0.00")
 
-        st.divider()
+            for indice, item in enumerate(carrito):
 
-        if st.button(
-            "✅ CONFIRMAR VENTA",
-            use_container_width=True,
-            type="primary"
-        ):
-
-            if not cliente.strip():
-
-                st.error("Debes ingresar el nombre del cliente.")
-
-            elif Decimal(str(recibido)) < total_final:
-
-                st.error(
-                    "El dinero recibido es menor que el total."
+                total_linea = dinero(
+                    Decimal(str(item["precio"])) * item["cantidad"]
                 )
 
+                subtotal += total_linea
+
+                col1, col2, col3, col4 = st.columns([4, 2, 2, 1])
+
+                with col1:
+                    st.write(f"**{item['nombre']}**")
+
+                with col2:
+                    st.write(f"Cantidad: {item['cantidad']}")
+
+                with col3:
+                    st.write(f"C$ {total_linea:.2f}")
+
+                with col4:
+
+                    if st.button(
+                        "❌",
+                        key=f"eliminar_producto_{indice}"
+                    ):
+
+                        carrito.pop(indice)
+
+                        st.session_state.carrito_ventas = carrito
+
+                        st.rerun()
+
+            st.write(f"**Subtotal: C$ {subtotal:.2f}**")
+
+            if st.button("Vaciar carrito"):
+                st.session_state.carrito_ventas = []
+                st.rerun()
+
+            # =========================================
+            # DATOS DE LA VENTA
+            # =========================================
+
+            st.divider()
+
+            st.subheader("Datos de la venta")
+
+            cliente = st.text_input(
+                "Nombre del cliente",
+                value="Cliente general",
+                key="cliente_ventas"
+            )
+
+            metodo_pago = st.selectbox(
+                "Método de pago",
+                [
+                    "Efectivo",
+                    "Transferencia",
+                    "Tarjeta",
+                    "Otro"
+                ],
+                key="metodo_pago_ventas"
+            )
+
+            descuento_valor = st.number_input(
+                "Descuento en córdobas (C$)",
+                min_value=0.0,
+                max_value=float(subtotal),
+                value=0.0,
+                step=1.0,
+                key="descuento_ventas"
+            )
+
+            total_final = dinero(
+                subtotal - dinero(descuento_valor)
+            )
+
+            st.subheader(
+                f"TOTAL A PAGAR: C$ {total_final:.2f}"
+            )
+
+            recibido = st.number_input(
+                "Dinero recibido (C$)",
+                min_value=0.0,
+                value=float(total_final),
+                step=1.0,
+                key="recibido_ventas"
+            )
+
+            cambio = dinero(
+                Decimal(str(recibido)) - total_final
+            )
+
+            if cambio >= 0:
+                st.success(f"Cambio: C$ {cambio:.2f}")
             else:
+                st.warning(f"Falta: C$ {abs(cambio):.2f}")
 
-                try:
+            # =========================================
+            # CONFIRMAR VENTA
+            # =========================================
 
-                    with st.spinner("Registrando venta..."):
+            st.divider()
 
-                        factura = registrar_venta(
-                            carrito=carrito,
-                            cliente=cliente.strip(),
-                            metodo_pago=metodo_pago,
-                            descuento=descuento_valor,
-                            recibido=recibido
-                        )
+            if st.button(
+                "✅ CONFIRMAR VENTA",
+                use_container_width=True,
+                type="primary"
+            ):
 
-                    st.session_state.ultima_factura = factura
-
-                    st.session_state.carrito_ventas = []
-
-                    st.session_state.descuento_ventas = 0.0
-
-                    st.session_state.recibido_ventas = 0.0
-
-                    st.rerun()
-
-                except Exception as error:
+                if not cliente.strip():
 
                     st.error(
-                        "No se pudo registrar la venta. "
-                        "La operación fue cancelada y el inventario no se modificó."
+                        "Debes ingresar el nombre del cliente."
                     )
 
-                    st.error(f"Detalle: {error}")
+                elif Decimal(str(recibido)) < total_final:
 
-    # =================================================
+                    st.error(
+                        "El dinero recibido es menor que el total."
+                    )
+
+                else:
+
+                    try:
+
+                        with st.spinner("Registrando venta..."):
+
+                            factura = registrar_venta(
+                                carrito=carrito,
+                                cliente=cliente.strip(),
+                                metodo_pago=metodo_pago,
+                                descuento=descuento_valor,
+                                recibido=recibido
+                            )
+
+                        st.session_state.ultima_factura = factura
+                        st.session_state.carrito_ventas = []
+
+                        st.session_state.descuento_ventas = 0.0
+                        st.session_state.recibido_ventas = 0.0
+
+                        st.rerun()
+
+                    except Exception as error:
+
+                        st.error(
+                            "No se pudo registrar la venta. "
+                            "La operación fue cancelada y el inventario "
+                            "no se modificó."
+                        )
+
+                        st.error(f"Detalle: {error}")
+
+    # =============================================
     # MOSTRAR ÚLTIMA FACTURA
-    # =================================================
+    # =============================================
 
     if st.session_state.ultima_factura:
 
@@ -878,3 +1257,11 @@ def mostrar_ventas():
         mostrar_factura(
             st.session_state.ultima_factura
         )
+
+    # =============================================
+    # HISTORIAL SOLO PARA ADMINISTRADOR
+    # =============================================
+
+    if st.session_state.get("rol") == "Administrador":
+
+        mostrar_historial_anulacion()
