@@ -55,11 +55,18 @@ def exigir_permiso(modulo):
         st.stop()
 
 
+def exigir_administrador():
+
+    exigir_permiso("Usuarios")
+
+
 # ==========================================
-# PROTECCIÓN DE CONTRASEÑAS
+# CONFIGURACIÓN DE CONTRASEÑAS
 # ==========================================
 
 ITERACIONES = 600000
+LONGITUD_MINIMA = 6
+LONGITUD_MAXIMA = 20
 
 
 def generar_password_hash(password):
@@ -85,11 +92,13 @@ def verificar_password(password, password_guardada):
 
         partes = password_guardada.split("$")
 
-        # Contraseñas nuevas con PBKDF2
-
         if len(partes) == 4 and partes[0] == "pbkdf2_sha256":
 
             iteraciones = int(partes[1])
+
+            if iteraciones <= 0 or iteraciones > 2000000:
+                return False
+
             salt = partes[2]
             hash_guardado = partes[3]
 
@@ -105,7 +114,7 @@ def verificar_password(password, password_guardada):
                 hash_guardado
             )
 
-        # Compatibilidad temporal con SHA-256 antiguo
+        # Compatibilidad con SHA-256 anterior
 
         hash_antiguo = hashlib.sha256(
             password.encode("utf-8")
@@ -116,8 +125,19 @@ def verificar_password(password, password_guardada):
             password_guardada
         )
 
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, AttributeError):
         return False
+
+
+def validar_password(password):
+
+    if len(password) < LONGITUD_MINIMA:
+        return False
+
+    if len(password) > LONGITUD_MAXIMA:
+        return False
+
+    return True
 
 
 # ==========================================
@@ -160,17 +180,25 @@ def configurar_administrador_inicial():
 
     with st.form("configurar_administrador"):
 
-        nombre = st.text_input("Nombre del administrador")
-        usuario = st.text_input("Nombre de usuario")
+        nombre = st.text_input(
+            "Nombre del administrador"
+        )
+
+        usuario = st.text_input(
+            "Nombre de usuario"
+        )
 
         password = st.text_input(
             "Crear contraseña",
-            type="password"
+            type="password",
+            max_chars=LONGITUD_MAXIMA,
+            help="Utiliza entre 6 y 20 caracteres."
         )
 
         confirmar = st.text_input(
             "Confirmar contraseña",
-            type="password"
+            type="password",
+            max_chars=LONGITUD_MAXIMA
         )
 
         guardar = st.form_submit_button(
@@ -184,10 +212,10 @@ def configurar_administrador_inicial():
 
             st.warning("Completa todos los campos.")
 
-        elif len(password) < 12:
+        elif not validar_password(password):
 
             st.warning(
-                "Utiliza una contraseña de al menos 12 caracteres."
+                "La contraseña debe tener entre 6 y 20 caracteres."
             )
 
         elif password != confirmar:
@@ -201,7 +229,6 @@ def configurar_administrador_inicial():
 
             try:
 
-                # Bloquea la tabla durante la comprobación inicial
                 cursor.execute("""
                     LOCK TABLE usuarios IN SHARE ROW EXCLUSIVE MODE
                 """)
@@ -283,6 +310,9 @@ def verificar_acceso(usuario, password):
         password_guardada = resultado[3]
         rol = resultado[4]
 
+        if rol not in ROLES:
+            return None
+
         if not verificar_password(password, password_guardada):
             return None
 
@@ -339,6 +369,10 @@ def mostrar_login():
     if ingresar:
 
         try:
+
+            if not usuario.strip() or not password:
+                st.warning("Ingresa tu usuario y contraseña.")
+                return
 
             resultado = verificar_acceso(
                 usuario,
@@ -405,12 +439,15 @@ def registrar_usuario():
 
         password = st.text_input(
             "Contraseña",
-            type="password"
+            type="password",
+            max_chars=LONGITUD_MAXIMA,
+            help="Utiliza entre 6 y 20 caracteres."
         )
 
         confirmar_password = st.text_input(
             "Confirmar contraseña",
-            type="password"
+            type="password",
+            max_chars=LONGITUD_MAXIMA
         )
 
         rol = st.selectbox(
@@ -430,10 +467,10 @@ def registrar_usuario():
 
             st.warning("Completa todos los campos.")
 
-        elif len(password) < 12:
+        elif not validar_password(password):
 
             st.warning(
-                "La contraseña debe tener al menos 12 caracteres."
+                "La contraseña debe tener entre 6 y 20 caracteres."
             )
 
         elif password != confirmar_password:
@@ -463,7 +500,8 @@ def registrar_usuario():
                 conexion.commit()
 
                 st.success(
-                    f"El usuario {usuario} fue registrado correctamente."
+                    f"El usuario {usuario.strip()} "
+                    "fue registrado correctamente."
                 )
 
                 st.rerun()
@@ -476,10 +514,14 @@ def registrar_usuario():
                     "Ese nombre de usuario ya está registrado."
                 )
 
-            except psycopg2.Error as error:
+            except psycopg2.Error:
 
                 conexion.rollback()
-                st.error(f"No se pudo registrar el usuario: {error}")
+
+                st.error(
+                    "No se pudo registrar el usuario. "
+                    "Comprueba la base de datos."
+                )
 
             finally:
 
@@ -542,6 +584,10 @@ def modificar_rol():
     id_usuario = trabajador[0]
     rol_actual = trabajador[3]
 
+    if rol_actual not in ROLES:
+        st.error("El rol registrado no es válido.")
+        return
+
     with st.form("modificar_rol"):
 
         nuevo_rol = st.selectbox(
@@ -597,10 +643,13 @@ def modificar_rol():
 
             st.rerun()
 
-        except psycopg2.Error as error:
+        except psycopg2.Error:
 
             conexion.rollback()
-            st.error(f"No se pudo modificar el acceso: {error}")
+
+            st.error(
+                "No se pudo modificar el acceso del trabajador."
+            )
 
         finally:
 
@@ -614,7 +663,7 @@ def modificar_rol():
 
 def mostrar_usuarios():
 
-    exigir_permiso("Usuarios")
+    exigir_administrador()
 
     st.title("Administración de usuarios")
 
@@ -651,3 +700,7 @@ def mostrar_usuarios():
                 f"Usuario: `{trabajador[2]}` | "
                 f"Acceso: **{trabajador[3]}**"
             )
+
+    else:
+
+        st.info("No hay trabajadores registrados.")
