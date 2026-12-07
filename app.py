@@ -131,14 +131,26 @@ def consultar_dataframe(conexion, consulta, parametros=None):
 
     try:
         cursor.execute(consulta, parametros or ())
-        filas = cursor.fetchall()
-        columnas = [columna[0] for columna in cursor.description]
 
-        return pd.DataFrame(filas, columns=columnas)
+        filas = cursor.fetchall()
+
+        columnas = [
+            columna[0]
+            for columna in cursor.description
+        ]
+
+        return pd.DataFrame(
+            filas,
+            columns=columnas
+        )
 
     finally:
         cursor.close()
 
+
+# ==========================================
+# OBTENER DATOS DEL PANEL PRINCIPAL
+# ==========================================
 
 def obtener_datos_inicio():
 
@@ -150,6 +162,18 @@ def obtener_datos_inicio():
         fecha_hoy = hoy.isoformat()
         inicio_mes = hoy.replace(day=1).isoformat()
         inicio_semana = (hoy - timedelta(days=6)).isoformat()
+
+        # ==================================
+        # FILTRO GENERAL DE FACTURAS ACTIVAS
+        # ==================================
+
+        filtro_activa = """
+            UPPER(TRIM(COALESCE(estado, 'ACTIVA'))) <> 'ANULADA'
+        """
+
+        # ==================================
+        # PRODUCTOS
+        # ==================================
 
         productos = consultar_dataframe(
             conexion,
@@ -164,11 +188,14 @@ def obtener_datos_inicio():
         if not productos.empty:
 
             if "cantidad" in productos.columns:
+
                 existencias_bajas = int(
-                    (pd.to_numeric(
-                        productos["cantidad"],
-                        errors="coerce"
-                    ).fillna(0) <= 5).sum()
+                    (
+                        pd.to_numeric(
+                            productos["cantidad"],
+                            errors="coerce"
+                        ).fillna(0) <= 5
+                    ).sum()
                 )
 
             if "vencimiento" in productos.columns:
@@ -192,40 +219,71 @@ def obtener_datos_inicio():
                     and hoy <= fecha <= hoy + timedelta(days=30)
                 )
 
-        facturas_hoy = consultar_dataframe(
+        # ==================================
+        # FACTURAS ACTIVAS DE HOY
+        # ==================================
+
+        resultado_facturas = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT COUNT(*) AS total
             FROM facturas
             WHERE fecha::date = %s::date
+              AND {filtro_activa}
             """,
             (fecha_hoy,)
-        ).iloc[0]["total"]
+        )
 
-        ventas_hoy = consultar_dataframe(
+        facturas_hoy = int(
+            resultado_facturas.iloc[0]["total"] or 0
+        )
+
+        # ==================================
+        # INGRESOS ACTIVOS DE HOY
+        # ==================================
+
+        resultado_ventas_hoy = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT COALESCE(SUM(total), 0) AS total
             FROM facturas
             WHERE fecha::date = %s::date
+              AND {filtro_activa}
             """,
             (fecha_hoy,)
-        ).iloc[0]["total"]
+        )
 
-        ventas_mes = consultar_dataframe(
+        ventas_hoy = float(
+            resultado_ventas_hoy.iloc[0]["total"] or 0
+        )
+
+        # ==================================
+        # INGRESOS ACTIVOS DEL MES
+        # ==================================
+
+        resultado_ventas_mes = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT COALESCE(SUM(total), 0) AS total
             FROM facturas
             WHERE fecha::date >= %s::date
               AND fecha::date <= %s::date
+              AND {filtro_activa}
             """,
             (inicio_mes, fecha_hoy)
-        ).iloc[0]["total"]
+        )
+
+        ventas_mes = float(
+            resultado_ventas_mes.iloc[0]["total"] or 0
+        )
+
+        # ==================================
+        # ÚLTIMAS FACTURAS ACTIVAS
+        # ==================================
 
         facturas_recientes = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT
                 factura_id AS "Factura",
                 fecha AS "Fecha",
@@ -233,33 +291,45 @@ def obtener_datos_inicio():
                 metodo_pago AS "Forma de pago",
                 total AS "Total"
             FROM facturas
+            WHERE {filtro_activa}
             ORDER BY fecha DESC
             LIMIT 8
             """
         )
 
+        # ==================================
+        # FORMAS DE PAGO ACTIVAS DE HOY
+        # ==================================
+
         pagos_hoy = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT
                 metodo_pago,
                 SUM(total) AS total
             FROM facturas
             WHERE fecha::date = %s::date
+              AND {filtro_activa}
             GROUP BY metodo_pago
+            ORDER BY metodo_pago
             """,
             (fecha_hoy,)
         )
 
+        # ==================================
+        # VENTAS ACTIVAS POR DÍA
+        # ==================================
+
         datos_grafico = consultar_dataframe(
             conexion,
-            """
+            f"""
             SELECT
                 fecha::date AS fecha,
                 SUM(total) AS total
             FROM facturas
             WHERE fecha::date >= %s::date
               AND fecha::date <= %s::date
+              AND {filtro_activa}
             GROUP BY fecha::date
             ORDER BY fecha::date
             """,
@@ -287,29 +357,41 @@ def obtener_datos_inicio():
                 "Ventas"
             ] = float(fila["total"] or 0)
 
+        # ==================================
+        # ÚLTIMOS MOVIMIENTOS ACTIVOS
+        # ==================================
+
         ventas_recientes = consultar_dataframe(
             conexion,
             """
             SELECT
-                fecha AS "Fecha",
-                nombre AS "Medicamento",
-                cantidad AS "Cantidad",
-                total AS "Total",
-                factura_id AS "Factura"
-            FROM ventas
-            ORDER BY id DESC
+                v.fecha AS "Fecha",
+                v.nombre AS "Medicamento",
+                v.cantidad AS "Cantidad",
+                v.total AS "Total",
+                v.factura_id AS "Factura"
+            FROM ventas v
+            INNER JOIN facturas f
+                ON f.factura_id = v.factura_id
+            WHERE UPPER(TRIM(COALESCE(f.estado, 'ACTIVA')))
+                  <> 'ANULADA'
+            ORDER BY v.id DESC
             LIMIT 8
             """
         )
+
+        # ==================================
+        # DEVOLVER DATOS DEL PANEL
+        # ==================================
 
         return {
             "productos": total_productos,
             "bajas": existencias_bajas,
             "vencidos": vencidos,
             "proximos": proximos_vencer,
-            "ventas_hoy": float(ventas_hoy or 0),
-            "ventas_mes": float(ventas_mes or 0),
-            "facturas_hoy": int(facturas_hoy or 0),
+            "ventas_hoy": ventas_hoy,
+            "ventas_mes": ventas_mes,
+            "facturas_hoy": facturas_hoy,
             "ventas_recientes": ventas_recientes,
             "facturas_recientes": facturas_recientes,
             "grafico": ventas_grafico,
@@ -325,6 +407,7 @@ def obtener_datos_inicio():
 # ==========================================
 
 if not st.session_state.get("autenticado", False):
+
     mostrar_login()
     st.stop()
 
@@ -397,7 +480,10 @@ with st.sidebar:
 
     st.markdown("---")
 
-    if st.button("🚪 Cerrar sesión", use_container_width=True):
+    if st.button(
+        "🚪 Cerrar sesión",
+        use_container_width=True
+    ):
         cerrar_sesion()
 
 
@@ -477,21 +563,25 @@ if opcion == "Inicio":
 
     st.divider()
 
+    # ==================================
+    # GRÁFICO DE VENTAS
+    # ==================================
+
     st.subheader("📈 Movimientos de ventas")
 
-    if not datos["grafico"].empty:
+    st.write(
+        "Ventas válidas durante los últimos 7 días."
+    )
 
-        st.write("Ventas registradas durante los últimos 7 días.")
+    st.bar_chart(
+        datos["grafico"].set_index("Fecha"),
+        y="Ventas",
+        use_container_width=True
+    )
 
-        st.bar_chart(
-            datos["grafico"].set_index("Fecha"),
-            y="Ventas",
-            use_container_width=True
-        )
-
-    else:
-
-        st.info("Todavía no hay movimientos de ventas.")
+    # ==================================
+    # FORMAS DE PAGO
+    # ==================================
 
     st.subheader("💳 Formas de pago de hoy")
 
@@ -512,9 +602,15 @@ if opcion == "Inicio":
 
     else:
 
-        st.info("Todavía no hay pagos registrados hoy.")
+        st.info(
+            "Todavía no hay pagos registrados hoy."
+        )
 
     st.divider()
+
+    # ==================================
+    # ALERTAS DE INVENTARIO
+    # ==================================
 
     st.subheader("🔔 Alertas del inventario")
 
@@ -523,20 +619,28 @@ if opcion == "Inicio":
     with col_a:
 
         if datos["vencidos"] > 0:
+
             st.error(
                 f"🔴 Hay {datos['vencidos']} "
                 "medicamento(s) vencido(s)."
             )
+
         else:
-            st.success("No hay medicamentos vencidos.")
+
+            st.success(
+                "No hay medicamentos vencidos."
+            )
 
         if datos["proximos"] > 0:
+
             st.warning(
                 f"🟠 Hay {datos['proximos']} "
                 "medicamento(s) próximos a vencer "
                 "en los siguientes 30 días."
             )
+
         else:
+
             st.success(
                 "No hay medicamentos próximos a vencer."
             )
@@ -544,18 +648,25 @@ if opcion == "Inicio":
     with col_b:
 
         if datos["bajas"] > 0:
+
             st.warning(
                 f"📦 Hay {datos['bajas']} producto(s) "
                 "con 5 unidades o menos."
             )
+
         else:
+
             st.success(
                 "No hay productos con existencias bajas."
             )
 
     st.divider()
 
-    st.subheader("🧾 Últimas facturas")
+    # ==================================
+    # ÚLTIMAS FACTURAS ACTIVAS
+    # ==================================
+
+    st.subheader("🧾 Últimas facturas activas")
 
     if not datos["facturas_recientes"].empty:
 
@@ -567,7 +678,13 @@ if opcion == "Inicio":
 
     else:
 
-        st.info("Todavía no hay facturas registradas.")
+        st.info(
+            "Todavía no hay facturas activas registradas."
+        )
+
+    # ==================================
+    # ÚLTIMOS MOVIMIENTOS ACTIVOS
+    # ==================================
 
     st.subheader("🛒 Últimos movimientos de ventas")
 
@@ -581,7 +698,9 @@ if opcion == "Inicio":
 
     else:
 
-        st.info("Todavía no hay ventas registradas.")
+        st.info(
+            "Todavía no hay ventas activas registradas."
+        )
 
     st.success(
         "Panel de control de Farmacia Liebe actualizado."
@@ -593,6 +712,7 @@ if opcion == "Inicio":
 # ==========================================
 
 elif opcion == "Punto de Venta":
+
     mostrar_ventas()
 
 
@@ -606,8 +726,8 @@ elif opcion == "Historial y reversión de ventas":
 
     st.write(
         "Consulta las ventas realizadas y reversa una factura "
-        "cuando sea necesario. Al reversarla, las cantidades "
-        "de los productos deben regresar al inventario."
+        "cuando sea necesario. Las ventas anuladas no se "
+        "contabilizan como ingresos."
     )
 
     mostrar_historial_anulacion()
@@ -618,6 +738,7 @@ elif opcion == "Historial y reversión de ventas":
 # ==========================================
 
 elif opcion == "Inventario":
+
     mostrar_inventario()
 
 
@@ -626,6 +747,7 @@ elif opcion == "Inventario":
 # ==========================================
 
 elif opcion == "Productos":
+
     mostrar_productos()
 
 
@@ -634,6 +756,7 @@ elif opcion == "Productos":
 # ==========================================
 
 elif opcion == "Proveedores":
+
     mostrar_proveedores()
 
 
@@ -642,6 +765,7 @@ elif opcion == "Proveedores":
 # ==========================================
 
 elif opcion == "Reportes":
+
     mostrar_reportes()
 
 
@@ -650,4 +774,5 @@ elif opcion == "Reportes":
 # ==========================================
 
 elif opcion == "Usuarios":
+
     mostrar_usuarios()
