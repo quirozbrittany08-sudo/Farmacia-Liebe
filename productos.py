@@ -76,7 +76,7 @@ def cargar_datos_edicion(producto_id):
 
 
 # ==========================================
-# ELIMINAR PRODUCTO CON PROTECCIÓN
+# ELIMINAR PRODUCTO CONSERVANDO HISTORIAL
 # ==========================================
 
 def eliminar_producto(producto_id):
@@ -102,6 +102,7 @@ def eliminar_producto(producto_id):
         codigo = producto[0]
         nombre = producto[1]
 
+        # Consultar ventas registradas
         cursor.execute("""
             SELECT COUNT(*)
             FROM ventas
@@ -110,27 +111,23 @@ def eliminar_producto(producto_id):
 
         cantidad_ventas = cursor.fetchone()[0]
 
-        if cantidad_ventas > 0:
-
-            st.error(
-                f"No se puede eliminar {nombre} porque "
-                "tiene ventas registradas. "
-                "Se debe conservar su historial."
-            )
-
-            return
-
+        # Eliminar únicamente el producto del inventario.
+        # Las ventas y facturas no se eliminan.
         cursor.execute("""
             DELETE FROM productos
             WHERE id = %s
         """, (producto_id,))
 
+        if cursor.rowcount != 1:
+
+            conexion.rollback()
+
+            st.error("No se encontró el medicamento seleccionado.")
+            return
+
         conexion.commit()
 
-        st.success(
-            f"{nombre} fue eliminado correctamente."
-        )
-
+        # Limpiar estados de sesión
         if st.session_state.get("editar_id") == producto_id:
             st.session_state["editar_id"] = None
 
@@ -140,6 +137,20 @@ def eliminar_producto(producto_id):
         if st.session_state.get("producto_cargado") == producto_id:
             st.session_state["producto_cargado"] = None
 
+        if cantidad_ventas > 0:
+
+            st.success(
+                f"{nombre} fue eliminado del inventario. "
+                f"Se conservaron {cantidad_ventas} registros de ventas "
+                "y sus facturas."
+            )
+
+        else:
+
+            st.success(
+                f"{nombre} fue eliminado correctamente."
+            )
+
         st.rerun()
 
     except psycopg2.Error as error:
@@ -147,7 +158,8 @@ def eliminar_producto(producto_id):
         conexion.rollback()
 
         st.error(
-            f"No se pudo eliminar el medicamento: {error}"
+            "No se pudo eliminar el medicamento. "
+            f"Detalle: {error}"
         )
 
     finally:
@@ -469,7 +481,9 @@ def mostrar_productos():
                 if st.session_state.get("confirmar_eliminar") == producto_id:
 
                     st.warning(
-                        f"¿Estás segura de que deseas eliminar {nombre}?"
+                        f"¿Deseas eliminar definitivamente {nombre} "
+                        "del inventario? Las facturas y el historial "
+                        "de ventas se conservarán."
                     )
 
                     col_si, col_no = st.columns(2)
@@ -551,8 +565,6 @@ def mostrar_productos():
         categoria_actual = st.session_state["edit_categoria_selector"]
 
         opciones_categoria_edicion = CATEGORIAS.copy()
-
-        # Conservar categorías personalizadas existentes
 
         if (
             categoria_actual not in opciones_categoria_edicion
