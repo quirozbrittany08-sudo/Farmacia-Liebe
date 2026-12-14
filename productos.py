@@ -1,8 +1,26 @@
 import streamlit as st
 import psycopg2
 from datetime import date
+
 from database import conectar_db
 from streamlit_qrcode_scanner import qrcode_scanner
+
+
+# ==========================================
+# CONFIGURACIÓN DE CATEGORÍAS
+# ==========================================
+
+CATEGORIAS = [
+    "Analgésicos",
+    "Antibióticos",
+    "Antiinflamatorios",
+    "Vitaminas",
+    "Antigripales",
+    "Antialérgicos",
+    "Otros"
+]
+
+CATEGORIA_PERSONALIZADA = "Otra categoría (escribir)"
 
 
 # ==========================================
@@ -30,20 +48,29 @@ def cargar_datos_edicion(producto_id):
             st.session_state["edit_codigo"] = producto[0]
             st.session_state["edit_barra"] = producto[1] or ""
             st.session_state["edit_nombre"] = producto[2]
-            st.session_state["edit_categoria"] = producto[3]
+
+            categoria_actual = producto[3] or "Otros"
+
+            st.session_state["edit_categoria_selector"] = categoria_actual
+            st.session_state["edit_categoria_personalizada"] = ""
+
             st.session_state["edit_precio"] = float(producto[4])
             st.session_state["edit_cantidad"] = int(producto[5])
 
             try:
+
                 st.session_state["edit_vencimiento"] = date.fromisoformat(
                     str(producto[6])[:10]
                 )
+
             except (ValueError, TypeError):
+
                 st.session_state["edit_vencimiento"] = date.today()
 
             st.session_state["producto_cargado"] = producto_id
 
     finally:
+
         cursor.close()
         conexion.close()
 
@@ -68,13 +95,12 @@ def eliminar_producto(producto_id):
         producto = cursor.fetchone()
 
         if not producto:
+
             st.error("El medicamento ya no existe.")
             return
 
         codigo = producto[0]
         nombre = producto[1]
-
-        # Comprobar si tiene historial de ventas
 
         cursor.execute("""
             SELECT COUNT(*)
@@ -91,6 +117,7 @@ def eliminar_producto(producto_id):
                 "tiene ventas registradas. "
                 "Se debe conservar su historial."
             )
+
             return
 
         cursor.execute("""
@@ -100,7 +127,9 @@ def eliminar_producto(producto_id):
 
         conexion.commit()
 
-        st.success(f"{nombre} fue eliminado correctamente.")
+        st.success(
+            f"{nombre} fue eliminado correctamente."
+        )
 
         if st.session_state.get("editar_id") == producto_id:
             st.session_state["editar_id"] = None
@@ -116,11 +145,28 @@ def eliminar_producto(producto_id):
     except psycopg2.Error as error:
 
         conexion.rollback()
-        st.error(f"No se pudo eliminar el medicamento: {error}")
+
+        st.error(
+            f"No se pudo eliminar el medicamento: {error}"
+        )
 
     finally:
+
         cursor.close()
         conexion.close()
+
+
+# ==========================================
+# OBTENER CATEGORÍA SELECCIONADA
+# ==========================================
+
+def obtener_categoria(seleccion, personalizada):
+
+    if seleccion == CATEGORIA_PERSONALIZADA:
+
+        return personalizada.strip()
+
+    return seleccion.strip()
 
 
 # ==========================================
@@ -130,23 +176,17 @@ def eliminar_producto(producto_id):
 def mostrar_productos():
 
     st.title("💊 Gestión de medicamentos")
-    st.write("Farmacia Liebe - Administración de inventario")
 
-    categorias = [
-        "Analgésicos",
-        "Antibióticos",
-        "Antiinflamatorios",
-        "Vitaminas",
-        "Antigripales",
-        "Antialérgicos",
-        "Otros"
-    ]
+    st.write(
+        "Farmacia Liebe - Administración de inventario"
+    )
 
     # ======================================
     # 1. REGISTRAR MEDICAMENTO
     # ======================================
 
     st.divider()
+
     st.header("1. Registrar nuevo medicamento")
 
     if "nuevo_codigo_barras" not in st.session_state:
@@ -155,7 +195,9 @@ def mostrar_productos():
     if "nuevo_ultimo_codigo" not in st.session_state:
         st.session_state["nuevo_ultimo_codigo"] = None
 
-    st.write("📷 Escanea el código de barras del medicamento")
+    st.write(
+        "📷 Escanea el código de barras del medicamento"
+    )
 
     codigo_nuevo_leido = qrcode_scanner(
         key="scanner_productos_nuevos"
@@ -163,11 +205,14 @@ def mostrar_productos():
 
     if codigo_nuevo_leido:
 
-        codigo_detectado = str(codigo_nuevo_leido).strip()
+        codigo_detectado = str(
+            codigo_nuevo_leido
+        ).strip()
 
         if codigo_detectado != st.session_state["nuevo_ultimo_codigo"]:
 
             st.session_state["nuevo_codigo_barras"] = codigo_detectado
+
             st.session_state["nuevo_ultimo_codigo"] = codigo_detectado
 
     with st.form("formulario_productos"):
@@ -191,8 +236,15 @@ def mostrar_productos():
             )
 
             nueva_categoria = st.selectbox(
-                "Categoría",
-                categorias
+                "Categoría del medicamento",
+                CATEGORIAS + [CATEGORIA_PERSONALIZADA],
+                help="Selecciona una categoría o escribe una nueva."
+            )
+
+            nueva_categoria_personalizada = st.text_input(
+                "Escribir categoría personalizada",
+                placeholder="Ejemplo: Dermatología, Pediatría...",
+                help="Completa este campo solamente si elegiste Otra categoría."
             )
 
         with col2:
@@ -223,17 +275,34 @@ def mostrar_productos():
 
     if guardar:
 
+        categoria_final = obtener_categoria(
+            nueva_categoria,
+            nueva_categoria_personalizada
+        )
+
         if not nuevo_codigo.strip() or not nuevo_nombre.strip():
 
-            st.error("Debes ingresar el código interno y el nombre.")
+            st.error(
+                "Debes ingresar el código interno y el nombre."
+            )
+
+        elif not categoria_final:
+
+            st.error(
+                "Debes escribir el nombre de la categoría personalizada."
+            )
 
         elif nuevo_precio <= 0:
 
-            st.error("El precio debe ser mayor que cero.")
+            st.error(
+                "El precio debe ser mayor que cero."
+            )
 
         elif nuevo_vencimiento <= date.today():
 
-            st.error("La fecha de vencimiento debe ser futura.")
+            st.error(
+                "La fecha de vencimiento debe ser futura."
+            )
 
         else:
 
@@ -244,14 +313,19 @@ def mostrar_productos():
 
                 cursor.execute("""
                     INSERT INTO productos (
-                        codigo, nombre, categoria, precio,
-                        cantidad, vencimiento, codigo_barras
+                        codigo,
+                        nombre,
+                        categoria,
+                        precio,
+                        cantidad,
+                        vencimiento,
+                        codigo_barras
                     )
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """, (
                     nuevo_codigo.strip(),
                     nuevo_nombre.strip(),
-                    nueva_categoria,
+                    categoria_final,
                     nuevo_precio,
                     nueva_cantidad,
                     nuevo_vencimiento.strftime("%Y-%m-%d"),
@@ -261,7 +335,8 @@ def mostrar_productos():
                 conexion.commit()
 
                 st.success(
-                    f"Medicamento {nuevo_nombre} registrado correctamente."
+                    f"Medicamento {nuevo_nombre} registrado "
+                    f"correctamente en la categoría {categoria_final}."
                 )
 
                 st.rerun()
@@ -277,17 +352,22 @@ def mostrar_productos():
             except psycopg2.Error as error:
 
                 conexion.rollback()
-                st.error(f"Error al registrar: {error}")
+
+                st.error(
+                    f"Error al registrar: {error}"
+                )
 
             finally:
+
                 cursor.close()
                 conexion.close()
 
     # ======================================
-    # 2. LISTA DE PRODUCTOS CON ACCIONES
+    # 2. LISTA DE PRODUCTOS
     # ======================================
 
     st.divider()
+
     st.header("2. Administrar medicamentos")
 
     conexion = conectar_db()
@@ -296,8 +376,15 @@ def mostrar_productos():
     try:
 
         cursor.execute("""
-            SELECT id, codigo, codigo_barras, nombre, categoria,
-                   precio, cantidad, vencimiento
+            SELECT
+                id,
+                codigo,
+                codigo_barras,
+                nombre,
+                categoria,
+                precio,
+                cantidad,
+                vencimiento
             FROM productos
             ORDER BY nombre ASC
         """)
@@ -305,6 +392,7 @@ def mostrar_productos():
         productos = cursor.fetchall()
 
     finally:
+
         cursor.close()
         conexion.close()
 
@@ -321,7 +409,7 @@ def mostrar_productos():
             codigo = producto[1]
             codigo_barras = producto[2] or "Sin código de barras"
             nombre = producto[3]
-            categoria = producto[4]
+            categoria = producto[4] or "Sin categoría"
             precio = producto[5]
             cantidad = producto[6]
             vencimiento = producto[7]
@@ -334,7 +422,9 @@ def mostrar_productos():
 
                 with col_info:
 
-                    st.markdown(f"**💊 {nombre}**")
+                    st.markdown(
+                        f"**💊 {nombre}**"
+                    )
 
                     st.caption(
                         f"Código interno: {codigo} | "
@@ -357,7 +447,9 @@ def mostrar_productos():
                     ):
 
                         st.session_state["editar_id"] = producto_id
+
                         st.session_state["producto_cargado"] = None
+
                         st.rerun()
 
                 with col_eliminar:
@@ -369,15 +461,15 @@ def mostrar_productos():
                     ):
 
                         st.session_state["confirmar_eliminar"] = producto_id
+
                         st.rerun()
 
-                # Confirmación de eliminación
+                # CONFIRMAR ELIMINACIÓN
 
                 if st.session_state.get("confirmar_eliminar") == producto_id:
 
                     st.warning(
-                        f"¿Estás segura de que deseas eliminar "
-                        f"{nombre}?"
+                        f"¿Estás segura de que deseas eliminar {nombre}?"
                     )
 
                     col_si, col_no = st.columns(2)
@@ -402,14 +494,17 @@ def mostrar_productos():
                         ):
 
                             st.session_state["confirmar_eliminar"] = None
+
                             st.rerun()
 
     else:
 
-        st.info("Todavía no hay medicamentos registrados.")
+        st.info(
+            "Todavía no hay medicamentos registrados."
+        )
 
     # ======================================
-    # 3. FORMULARIO COMPLETO DE EDICIÓN
+    # 3. FORMULARIO DE EDICIÓN
     # ======================================
 
     editar_id = st.session_state.get("editar_id")
@@ -417,6 +512,7 @@ def mostrar_productos():
     if editar_id is not None:
 
         st.divider()
+
         st.header("3. Editar producto seleccionado")
 
         if st.session_state.get("producto_cargado") != editar_id:
@@ -428,7 +524,9 @@ def mostrar_productos():
             "pulsa GUARDAR CAMBIOS."
         )
 
-        st.write("📷 También puedes escanear un nuevo código de barras.")
+        st.write(
+            "📷 También puedes escanear un nuevo código de barras."
+        )
 
         codigo_editar_leido = qrcode_scanner(
             key=f"scanner_editar_{editar_id}"
@@ -436,22 +534,36 @@ def mostrar_productos():
 
         if codigo_editar_leido:
 
-            codigo_detectado = str(codigo_editar_leido).strip()
+            codigo_detectado = str(
+                codigo_editar_leido
+            ).strip()
 
             if codigo_detectado != st.session_state.get(
                 "ultimo_codigo_editar"
             ):
 
                 st.session_state["edit_barra"] = codigo_detectado
+
                 st.session_state["ultimo_codigo_editar"] = codigo_detectado
+
                 st.rerun()
 
-        categoria_actual = st.session_state["edit_categoria"]
+        categoria_actual = st.session_state["edit_categoria_selector"]
 
-        opciones_categoria = categorias.copy()
+        opciones_categoria_edicion = CATEGORIAS.copy()
 
-        if categoria_actual not in opciones_categoria:
-            opciones_categoria.append(categoria_actual)
+        # Conservar categorías personalizadas existentes
+
+        if (
+            categoria_actual not in opciones_categoria_edicion
+            and categoria_actual != CATEGORIA_PERSONALIZADA
+        ):
+
+            opciones_categoria_edicion.append(categoria_actual)
+
+        opciones_categoria_edicion.append(
+            CATEGORIA_PERSONALIZADA
+        )
 
         with st.form("formulario_editar_producto"):
 
@@ -475,9 +587,16 @@ def mostrar_productos():
                 )
 
                 editar_categoria = st.selectbox(
-                    "Categoría",
-                    opciones_categoria,
-                    key="edit_categoria"
+                    "Categoría del medicamento",
+                    opciones_categoria_edicion,
+                    key="edit_categoria_selector"
+                )
+
+                editar_categoria_personalizada = st.text_input(
+                    "Escribir categoría personalizada",
+                    key="edit_categoria_personalizada",
+                    placeholder="Ejemplo: Dermatología, Pediatría...",
+                    help="Completa este campo si elegiste Otra categoría."
                 )
 
             with col2:
@@ -510,13 +629,28 @@ def mostrar_productos():
 
         if guardar_cambios:
 
+            categoria_final = obtener_categoria(
+                editar_categoria,
+                editar_categoria_personalizada
+            )
+
             if not editar_codigo.strip() or not editar_nombre.strip():
 
-                st.error("El código interno y el nombre son obligatorios.")
+                st.error(
+                    "El código interno y el nombre son obligatorios."
+                )
+
+            elif not categoria_final:
+
+                st.error(
+                    "Debes escribir el nombre de la categoría personalizada."
+                )
 
             elif editar_precio <= 0:
 
-                st.error("El precio debe ser mayor que cero.")
+                st.error(
+                    "El precio debe ser mayor que cero."
+                )
 
             else:
 
@@ -527,7 +661,8 @@ def mostrar_productos():
 
                     cursor.execute("""
                         UPDATE productos
-                        SET codigo = %s,
+                        SET
+                            codigo = %s,
                             codigo_barras = %s,
                             nombre = %s,
                             categoria = %s,
@@ -539,23 +674,35 @@ def mostrar_productos():
                         editar_codigo.strip(),
                         editar_barra.strip() or None,
                         editar_nombre.strip(),
-                        editar_categoria,
+                        categoria_final,
                         editar_precio,
                         editar_cantidad,
                         editar_vencimiento.strftime("%Y-%m-%d"),
                         editar_id
                     ))
 
-                    conexion.commit()
+                    if cursor.rowcount != 1:
 
-                    st.success(
-                        "¡Todos los datos del medicamento "
-                        "se actualizaron correctamente!"
-                    )
+                        conexion.rollback()
 
-                    st.session_state["editar_id"] = None
-                    st.session_state["producto_cargado"] = None
-                    st.rerun()
+                        st.error(
+                            "No se encontró el medicamento seleccionado."
+                        )
+
+                    else:
+
+                        conexion.commit()
+
+                        st.success(
+                            "¡Los datos del medicamento se actualizaron "
+                            "correctamente!"
+                        )
+
+                        st.session_state["editar_id"] = None
+
+                        st.session_state["producto_cargado"] = None
+
+                        st.rerun()
 
                 except psycopg2.IntegrityError:
 
@@ -569,9 +716,13 @@ def mostrar_productos():
                 except psycopg2.Error as error:
 
                     conexion.rollback()
-                    st.error(f"Error al actualizar: {error}")
+
+                    st.error(
+                        f"Error al actualizar: {error}"
+                    )
 
                 finally:
+
                     cursor.close()
                     conexion.close()
 
@@ -583,7 +734,9 @@ def mostrar_productos():
             ):
 
                 st.session_state["editar_id"] = None
+
                 st.session_state["producto_cargado"] = None
+
                 st.rerun()
 
     # ======================================
@@ -591,6 +744,7 @@ def mostrar_productos():
     # ======================================
 
     st.divider()
+
     st.header("4. Resumen del inventario")
 
     conexion = conectar_db()
@@ -599,7 +753,9 @@ def mostrar_productos():
     try:
 
         cursor.execute("""
-            SELECT COUNT(*), COALESCE(SUM(cantidad), 0)
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(cantidad), 0)
             FROM productos
         """)
 
@@ -614,11 +770,23 @@ def mostrar_productos():
         bajo_inventario = cursor.fetchone()[0]
 
     finally:
+
         cursor.close()
         conexion.close()
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric("Medicamentos registrados", total_productos)
-    col2.metric("Unidades disponibles", total_unidades)
-    col3.metric("Stock bajo (5 o menos)", bajo_inventario)
+    col1.metric(
+        "Medicamentos registrados",
+        total_productos
+    )
+
+    col2.metric(
+        "Unidades disponibles",
+        total_unidades
+    )
+
+    col3.metric(
+        "Stock bajo (5 o menos)",
+        bajo_inventario
+    )
