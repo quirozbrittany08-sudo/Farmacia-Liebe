@@ -7,20 +7,106 @@ from streamlit_qrcode_scanner import qrcode_scanner
 
 
 # ==========================================
-# CONFIGURACIÓN DE CATEGORÍAS
+# CATEGORÍAS FARMACOLÓGICAS
 # ==========================================
 
 CATEGORIAS = [
     "Analgésicos",
-    "Antibióticos",
-    "Antiinflamatorios",
-    "Vitaminas",
-    "Antigripales",
+    "Anestésicos",
+    "Antiácidos",
+    "Antiagregantes plaquetarios",
+    "Antihelmínticos",
     "Antialérgicos",
+    "Antianémicos",
+    "Antianginosos",
+    "Antiarrítmicos",
+    "Antibacterianos",
+    "Antibióticos",
+    "Anticoagulantes",
+    "Anticonceptivos",
+    "Anticonvulsivos",
+    "Antidepresivos",
+    "Antidiabéticos",
+    "Antidiarreicos",
+    "Antieméticos",
+    "Antiespasmódicos",
+    "Antifúngicos",
+    "Antiinflamatorios",
+    "Antimaláricos",
+    "Antimigrañosos",
+    "Antimicóticos",
+    "Antineoplásicos",
+    "Antiparasitarios",
+    "Antipiréticos",
+    "Antipsicóticos",
+    "Antisépticos y desinfectantes",
+    "Antitusivos",
+    "Antivirales",
+    "Broncodilatadores",
+    "Cardiovasculares",
+    "Corticoides",
+    "Dermatológicos",
+    "Diuréticos",
+    "Gastrointestinales",
+    "Ginecológicos",
+    "Hematológicos",
+    "Hepatoprotectores",
+    "Hipertensión arterial",
+    "Hipolipemiantes",
+    "Hormonas",
+    "Inmunológicos",
+    "Laxantes",
+    "Mucolíticos y expectorantes",
+    "Oftálmicos",
+    "Otológicos",
+    "Relajantes musculares",
+    "Respiratorios",
+    "Sedantes",
+    "Suplementos nutricionales",
+    "Urológicos",
+    "Vacunas",
+    "Vitaminas",
     "Otros"
 ]
 
 CATEGORIA_PERSONALIZADA = "Otra categoría (escribir)"
+
+
+# ==========================================
+# OBTENER CATEGORÍAS GUARDADAS EN LA BD
+# ==========================================
+
+def obtener_categorias_disponibles():
+
+    conexion = conectar_db()
+    cursor = conexion.cursor()
+
+    try:
+
+        cursor.execute("""
+            SELECT DISTINCT categoria
+            FROM productos
+            WHERE categoria IS NOT NULL
+              AND TRIM(categoria) <> ''
+            ORDER BY categoria ASC
+        """)
+
+        categorias_bd = [
+            fila[0]
+            for fila in cursor.fetchall()
+            if fila[0] != CATEGORIA_PERSONALIZADA
+        ]
+
+        categorias_finales = list(dict.fromkeys(
+            CATEGORIAS + categorias_bd
+        ))
+
+        return categorias_finales
+
+    finally:
+
+        cursor.close()
+        conexion.close()
 
 
 # ==========================================
@@ -102,7 +188,6 @@ def eliminar_producto(producto_id):
         codigo = producto[0]
         nombre = producto[1]
 
-        # Consultar ventas registradas
         cursor.execute("""
             SELECT COUNT(*)
             FROM ventas
@@ -111,8 +196,6 @@ def eliminar_producto(producto_id):
 
         cantidad_ventas = cursor.fetchone()[0]
 
-        # Eliminar únicamente el producto del inventario.
-        # Las ventas y facturas no se eliminan.
         cursor.execute("""
             DELETE FROM productos
             WHERE id = %s
@@ -127,7 +210,6 @@ def eliminar_producto(producto_id):
 
         conexion.commit()
 
-        # Limpiar estados de sesión
         if st.session_state.get("editar_id") == producto_id:
             st.session_state["editar_id"] = None
 
@@ -193,6 +275,8 @@ def mostrar_productos():
         "Farmacia Liebe - Administración de inventario"
     )
 
+    categorias_disponibles = obtener_categorias_disponibles()
+
     # ======================================
     # 1. REGISTRAR MEDICAMENTO
     # ======================================
@@ -249,14 +333,14 @@ def mostrar_productos():
 
             nueva_categoria = st.selectbox(
                 "Categoría del medicamento",
-                CATEGORIAS + [CATEGORIA_PERSONALIZADA],
-                help="Selecciona una categoría o escribe una nueva."
+                categorias_disponibles + [CATEGORIA_PERSONALIZADA],
+                help="Selecciona la categoría farmacológica correspondiente."
             )
 
             nueva_categoria_personalizada = st.text_input(
                 "Escribir categoría personalizada",
                 placeholder="Ejemplo: Dermatología, Pediatría...",
-                help="Completa este campo solamente si elegiste Otra categoría."
+                help="Completa este campo si elegiste Otra categoría."
             )
 
         with col2:
@@ -459,7 +543,6 @@ def mostrar_productos():
                     ):
 
                         st.session_state["editar_id"] = producto_id
-
                         st.session_state["producto_cargado"] = None
 
                         st.rerun()
@@ -564,7 +647,7 @@ def mostrar_productos():
 
         categoria_actual = st.session_state["edit_categoria_selector"]
 
-        opciones_categoria_edicion = CATEGORIAS.copy()
+        opciones_categoria_edicion = categorias_disponibles.copy()
 
         if (
             categoria_actual not in opciones_categoria_edicion
@@ -711,7 +794,6 @@ def mostrar_productos():
                         )
 
                         st.session_state["editar_id"] = None
-
                         st.session_state["producto_cargado"] = None
 
                         st.rerun()
@@ -746,7 +828,6 @@ def mostrar_productos():
             ):
 
                 st.session_state["editar_id"] = None
-
                 st.session_state["producto_cargado"] = None
 
                 st.rerun()
